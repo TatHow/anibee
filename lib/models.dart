@@ -925,9 +925,10 @@ List<Episode> mockEpisodes(Anime anime) {
 }
 
 /// Default Sources order: Miruro, AniKoto, AniSuge, AniKage,
-/// Anime-Sama. The user can reorder in Settings > Sources; this is
-/// only the default. (No ranking by episode counts — the 01:41
-/// "1 2 3" meant the episode NUMBER grid, not a sources ranking.)
+/// Anime-Sama, AnimeSalt. The user can reorder in Settings >
+/// Sources; this is only the default. (No ranking by episode
+/// counts — the 01:41 "1 2 3" meant the episode NUMBER grid,
+/// not a sources ranking.)
 /// 0.2.23: ReAnime (flixcloud token API 410s — dead) and AniZone
 /// are removed. 0.2.24: AniSuge (anisuge.tv, AnimeWave clone —
 /// same backend as AniKoto) and AniKage (anikage.cc, SvelteKit
@@ -942,6 +943,11 @@ List<Episode> mockEpisodes(Anime anime) {
 /// (Japanese audio + French hardsubs) / VF (French dub) via
 /// Vidmoly HLS (0.2.26: + Uqload HLS fallback, see the resolver);
 /// no English audio or subtitles on this source.
+/// 0.2.32: AnimeSalt (animesalt.cx) joins last — Hindi-dubbed
+/// anime + movies; Sub = Japanese audio, Dub = Hindi audio via
+/// dec-abyss .mp4 (see the resolver); no subtitles on this
+/// source; Server 1 (FirePlayer HLS) not used — its language
+/// is unverifiable.
 List<ProviderSource> defaultSources() {
   return const <ProviderSource>[
     ProviderSource(
@@ -960,6 +966,11 @@ List<ProviderSource> defaultSources() {
     ProviderSource(
       name: 'Anime-Sama',
       tagline: 'French • VOSTFR/VF',
+      enabled: true,
+    ),
+    ProviderSource(
+      name: 'AnimeSalt',
+      tagline: 'Hindi Dub • Sub',
       enabled: true,
     ),
   ];

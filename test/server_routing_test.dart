@@ -2,6 +2,7 @@ import 'package:anibee/models.dart';
 import 'package:anibee/services/airing_notifications.dart';
 import 'package:anibee/services/airing_service.dart';
 import 'package:anibee/services/anikage_resolver.dart';
+import 'package:anibee/services/animesalt_resolver.dart';
 import 'package:anibee/services/animesama_resolver.dart';
 import 'package:anibee/services/anilist_service.dart';
 import 'package:anibee/services/anisuge_resolver.dart';
@@ -69,6 +70,7 @@ void main() {
       anisuge: AnisugeResolver(client: client, anilist: anilist),
       anikage: AnikageResolver(client: client, anilist: anilist),
       animesama: AnimeSamaResolver(client: client, anilist: anilist),
+      animesalt: AnimeSaltResolver(client: client, anilist: anilist),
       debrid: DebridService(),
       oauth: OAuthService(),
       downloads: DownloadService(),
@@ -94,6 +96,25 @@ void main() {
     expect(svc.anisuge.lastError, isNull);
     expect(svc.anikage.lastError, isNull);
     expect(svc.animesama.lastError, isNull);
+    expect(svc.animesalt.lastError, isNull);
+  });
+
+  test('server=AnimeSalt routes to AnimeSalt (others untouched)', () async {
+    final AppServices svc = await services();
+    final SettingsStore store = await SettingsStore.load();
+    final stream = await svc.resolveEpisode(
+      anime: jjk,
+      episode: 1,
+      subDub: 'Sub',
+      store: store,
+      server: 'AnimeSalt',
+    );
+    expect(stream, isNull);
+    expect(svc.animesalt.lastError, isNotNull);
+    expect(svc.anisuge.lastError, isNull);
+    expect(svc.anikage.lastError, isNull);
+    expect(svc.animesama.lastError, isNull);
+    expect(svc.miruro.lastError, isNull);
   });
 
   test('server=Anime-Sama routes to Anime-Sama (others untouched)',
@@ -111,6 +132,7 @@ void main() {
     expect(svc.animesama.lastError, isNotNull);
     expect(svc.anisuge.lastError, isNull);
     expect(svc.anikage.lastError, isNull);
+    expect(svc.animesalt.lastError, isNull);
     expect(svc.miruro.lastError, isNull);
   });
 
@@ -178,7 +200,7 @@ void main() {
   });
 
   test(
-      'default sources are Miruro, AniKoto, AniSuge, AniKage, Anime-Sama — no AnimeKai / ReAnime / AniZone / AniPM',
+      'default sources are Miruro, AniKoto, AniSuge, AniKage, Anime-Sama, AnimeSalt — no AnimeKai / ReAnime / AniZone / AniPM',
       () {
     final List<String> names =
         defaultSources().map((ProviderSource s) => s.name).toList();
@@ -188,6 +210,7 @@ void main() {
       'AniSuge',
       'AniKage',
       'Anime-Sama',
+      'AnimeSalt',
     ]);
     expect(names, isNot(contains('AllAnime')));
     expect(names, isNot(contains('ReAnime')));
@@ -204,6 +227,23 @@ void main() {
     expect(animesama.enabled, isTrue);
     expect(animesama.tagline, contains('French'));
     expect(kServerLanguages['Anime-Sama'], <String>['French']);
+  });
+
+  test(
+      'default sources include AnimeSalt, enabled, Hindi + Japanese (0.2.32)',
+      () {
+    final List<ProviderSource> sources = defaultSources();
+    final ProviderSource animesalt = sources.firstWhere(
+      (ProviderSource s) => s.name == 'AnimeSalt',
+    );
+    expect(animesalt.enabled, isTrue);
+    expect(animesalt.tagline, contains('Hindi'));
+    // The resolver serves exactly these two audio languages:
+    // Japanese for Sub (original), Hindi for Dub.
+    expect(
+      kServerLanguages['AnimeSalt'],
+      <String>['Hindi', 'Japanese'],
+    );
   });
 
   test('AniPM is gone everywhere (0.2.26)', () {

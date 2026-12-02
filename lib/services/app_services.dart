@@ -4,6 +4,7 @@ import 'airing_notifications.dart';
 import 'airing_service.dart';
 import 'anilist_service.dart';
 import 'anikage_resolver.dart';
+import 'animesalt_resolver.dart';
 import 'animesama_resolver.dart';
 import 'anisuge_resolver.dart';
 import 'debrid_service.dart';
@@ -22,6 +23,7 @@ class AppServices {
     AnisugeResolver? anisuge,
     AnikageResolver? anikage,
     AnimeSamaResolver? animesama,
+    AnimeSaltResolver? animesalt,
     required this.debrid,
     required this.oauth,
     required this.downloads,
@@ -44,7 +46,8 @@ class AppServices {
                   .provider('animesama')
                   ?.mirrors
                   .firstOrNull,
-            );
+            ),
+        animesalt = animesalt ?? AnimeSaltResolver(anilist: anilist);
 
   factory AppServices.create({ProviderConfigService? configService}) {
     final AniListService anilist = AniListService();
@@ -61,6 +64,7 @@ class AppServices {
             ?.mirrors
             .firstOrNull,
       ),
+      animesalt: AnimeSaltResolver(anilist: anilist),
       debrid: DebridService(),
       oauth: OAuthService(),
       downloads: DownloadService(),
@@ -88,6 +92,15 @@ class AppServices {
   /// subtitles on this source. Base URL from the remote provider
   /// config (`animesama` mirrors) with a bundled fallback.
   final AnimeSamaResolver animesama;
+
+  /// AnimeSalt (0.2.32): animesalt.cx — Hindi-dubbed anime +
+  /// movies, WordPress + Torofilm. Search -> series page ->
+  /// admin-ajax season episodes -> episode page -> Plyr
+  /// language links -> abyssplayer -> dec-abyss .mp4.
+  /// Sub = Japanese audio (original), Dub = Hindi audio (user
+  /// rule); no subtitles on this source. Server 1 (FirePlayer
+  /// HLS) is NOT used — its language is unverifiable.
+  final AnimeSaltResolver animesalt;
 
   /// Real per-season episode metadata from Kitsu (0.2.31): titles,
   /// synopses, air dates, thumbnails, lengths for the episode list.
@@ -120,21 +133,24 @@ class AppServices {
   /// Resolve a playable stream for an episode.
   /// [debrid] is null (source resolvers) or 'torbox' / 'realdebrid'.
   /// [server] is the chosen source ('Miruro' | 'AniKoto' |
-  /// 'AniSuge' | 'AniKage' | 'Anime-Sama') — 0.2.11 actually routes
-  /// to it now:
+  /// 'AniSuge' | 'AniKage' | 'Anime-Sama' | 'AnimeSalt') —
+  /// 0.2.11 actually routes to it now:
   /// Miruro = justanime chain, AniKoto = anikoto.cz chain,
   /// AniSuge = the anisuge.tv chain (0.2.24), AniKage = the
   /// anikage.cc chain (0.2.24),
   /// Anime-Sama = the anime-sama.to chain (0.2.25 — French site,
-  /// VOSTFR/VF via Vidmoly HLS; no English subs).
+  /// VOSTFR/VF via Vidmoly HLS; no English subs),
+  /// AnimeSalt = the animesalt.cx chain (0.2.32 — Hindi-dubbed
+  /// site; Sub = Japanese audio, Dub = Hindi audio, via
+  /// dec-abyss .mp4; no subtitles).
   /// Previously every non-debrid resolve silently went to Miruro
   /// and `preferredServer` was display-only. When the chosen
   /// server fails and the user's fallback setting is on, the other
   /// Miruro-family server is tried once. Returns null when nothing
   /// resolved — [miruro.lastError] / [anisuge.lastError] /
   /// [anikage.lastError] /
-  /// [animesama.lastError] / the debrid path
-  /// carries the reason.
+  /// [animesama.lastError] / [animesalt.lastError] / the debrid
+  /// path carries the reason.
   Future<ResolvedStream?> resolveEpisode({
     required Anime anime,
     required int episode,
@@ -166,6 +182,13 @@ class AppServices {
       );
     }
     final String chosen = server ?? store.preferredServer;
+    if (chosen == 'AnimeSalt') {
+      return animesalt.resolve(
+        anime: anime,
+        episodeNumber: episode,
+        subDub: subDub,
+      );
+    }
     if (chosen == 'Anime-Sama') {
       return animesama.resolve(
         anime: anime,

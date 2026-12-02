@@ -673,6 +673,18 @@ class SettingsStore extends ChangeNotifier {
             ),
           );
         }
+        // 0.2.32 migration: AnimeSalt (animesalt.cx) joins
+        // last — Hindi-dubbed anime + movies; Sub = Japanese
+        // audio, Dub = Hindi audio via dec-abyss .mp4.
+        if (!sources.any((ProviderSource s) => s.name == 'AnimeSalt')) {
+          sources.add(
+            const ProviderSource(
+              name: 'AnimeSalt',
+              tagline: 'Hindi Dub • Sub',
+              enabled: true,
+            ),
+          );
+        }
         if (preferredServer == 'AllAnime' ||
             preferredServer == 'ReAnime' ||
             preferredServer == 'AniZone' ||

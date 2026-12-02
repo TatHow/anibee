@@ -68,6 +68,11 @@ const Map<String, List<String>> kServerLanguages = <String, List<String>>{
   // French hardsubs) and VF (French dub). No English audio or
   // subtitles on this source.
   'Anime-Sama': <String>['French'],
+  // AnimeSalt resolves exactly two audio languages: Japanese
+  // for Sub (original) and Hindi for Dub (user rule). The
+  // site's Plyr blob can also carry English/Tamil/Telugu, but
+  // the app never picks those — never substitute.
+  'AnimeSalt': <String>['Hindi', 'Japanese'],
 };
 
 const List<String> kSheetLanguages = <String>[

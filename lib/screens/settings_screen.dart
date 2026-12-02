@@ -457,11 +457,12 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   ],
                 ),
-                // 0.2.12 footer: Developer Toji + tappable GitHub
-                // link + the REAL build version (package_info_plus
-                // reads it from the bundle — never a hardcoded
-                // string that drifts between releases).
-                const SettingsFooter(),
+                // 0.2.32 ABOUT section (Zeus About-card layout):
+                // Developer / Discord / GitHub / Version rows in
+                // one dark card; the provider-config line stays
+                // below it. The version comes from the bundle
+                // via package_info_plus — never hardcoded.
+                const SettingsAboutSection(),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
                   child: Center(
@@ -1166,23 +1167,28 @@ class _DebridTile extends StatelessWidget {
   }
 }
 
-/// Settings footer (0.2.12): Developer Toji, a tappable GitHub link,
-/// and the real build version. The version comes from the bundle
-/// via package_info_plus — `version` is the pubspec version
-/// (0.2.12) and `buildNumber` the build (16) — never a hardcoded
-/// string. [versionLabel] is a test seam: when given, it is shown
-/// as-is instead of loading PackageInfo (no platform channel in
-/// widget tests).
-class SettingsFooter extends StatefulWidget {
-  const SettingsFooter({super.key, this.versionLabel});
+/// Settings ABOUT section (0.2.32 — replaces the 0.2.12 footer):
+/// one dark card in the Zeus About-card layout — rows with a
+/// rounded-square icon, title + grey subtitle, chevron on the
+/// link rows. Developer / Discord / GitHub / Version. The
+/// version comes from the bundle via package_info_plus —
+/// `version` is the pubspec version (0.2.32), never a hardcoded
+/// string. [versionLabel] is a test seam: when given, it is
+/// shown as-is instead of loading PackageInfo (no platform
+/// channel in widget tests). The user's own AniBee Discord
+/// server (invite https://discord.gg/QswuXVq6QF, never expires,
+/// verified 2026-12-02). No Zeus rows are copied — no 'Based on
+/// SkyStream', no Telegram, no 'Legion', no ZEUS footer.
+class SettingsAboutSection extends StatefulWidget {
+  const SettingsAboutSection({super.key, this.versionLabel});
 
   final String? versionLabel;
 
   @override
-  State<SettingsFooter> createState() => _SettingsFooterState();
+  State<SettingsAboutSection> createState() => _SettingsAboutSectionState();
 }
 
-class _SettingsFooterState extends State<SettingsFooter> {
+class _SettingsAboutSectionState extends State<SettingsAboutSection> {
   String _versionLabel = '';
 
   @override
@@ -1195,12 +1201,12 @@ class _SettingsFooterState extends State<SettingsFooter> {
     PackageInfo.fromPlatform().then((PackageInfo info) {
       if (mounted) {
         setState(() {
-          _versionLabel = '${info.version}+${info.buildNumber}';
+          _versionLabel = info.version;
         });
       }
     }).catchError((Object _) {
       // No version available (e.g. platform channel missing) —
-      // the footer still shows developer + GitHub without it.
+      // the Version row simply shows no trailing number.
     });
   }
 
@@ -1215,63 +1221,76 @@ class _SettingsFooterState extends State<SettingsFooter> {
     }
   }
 
+  Future<void> _openDiscord() async {
+    try {
+      await launchUrl(
+        Uri.parse('https://discord.gg/QswuXVq6QF'),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      // Best-effort: a failed launch must never crash Settings.
+    }
+  }
+
+  /// Row icon: white in dark mode, accent in light mode — same
+  /// as the SettingsScreen rows (the tile wraps it in the
+  /// tinted rounded square).
+  Widget _tileIcon(String pathData) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    return ReiconIcon(
+      pathData,
+      size: 18,
+      color: isDark ? Colors.white : Theme.of(context).colorScheme.primary,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color secondary = isDark
-        ? AppTheme.textSecondaryDark
-        : AppTheme.textSecondaryLight;
-    final Color accent = Theme.of(context).colorScheme.primary;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 32, 16, 0),
-      child: Column(
-        children: <Widget>[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              ReiconIcon(
-                Reicon.outline.infoCircle,
-                size: 14,
-                color: secondary,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                _versionLabel.isEmpty
-                    ? 'AniBee • Personal build'
-                    : 'AniBee $_versionLabel • Personal build',
-                style: TextStyle(color: secondary, fontSize: 11),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Developer Toji',
-            style: TextStyle(
-              color: secondary,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          InkWell(
-            onTap: _openGitHub,
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              child: Text(
-                'github.com/sezkc16',
-                style: TextStyle(
-                  color: accent,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  decoration: TextDecoration.underline,
+    final Color primaryText = isDark
+        ? AppTheme.textPrimaryDark
+        : AppTheme.textPrimaryLight;
+    return SettingsSection(
+      title: 'ABOUT',
+      children: <Widget>[
+        SettingsTile(
+          title: 'Developer',
+          subtitle: 'Toji',
+          leading: _tileIcon(Reicon.outline.code),
+        ),
+        const SettingsDivider(),
+        SettingsTile(
+          title: 'Discord',
+          subtitle: 'Join the AniBee server',
+          leading: _tileIcon(Reicon.outline.chat),
+          showChevron: true,
+          onTap: _openDiscord,
+        ),
+        const SettingsDivider(),
+        SettingsTile(
+          title: 'GitHub',
+          subtitle: 'github.com/sezkc16',
+          leading: _tileIcon(Reicon.outline.link),
+          showChevron: true,
+          onTap: _openGitHub,
+        ),
+        const SettingsDivider(),
+        SettingsTile(
+          title: 'Version',
+          subtitle: 'AniBee for iOS',
+          leading: _tileIcon(Reicon.outline.infoCircle),
+          trailing: _versionLabel.isEmpty
+              ? null
+              : Text(
+                  _versionLabel,
+                  style: TextStyle(
+                    color: primaryText,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

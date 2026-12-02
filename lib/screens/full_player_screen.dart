@@ -205,6 +205,15 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// The stream currently playing (M2, null = no stream loaded yet).
   ResolvedStream? _currentStream;
 
+  /// 0.2.33: the Sub/Dub variant currently playing. The player is
+  /// built with widget.subDub, but an in-player server switch can
+  /// change the variant — the Sources sheet seeds its filter from
+  /// this, and _applyServerPick compares against it. (The old code
+  /// compared server only, so Sub -> Dub on the SAME server
+  /// early-returned and the old audio kept playing — the
+  /// phone-proven AnimeSalt Dub bug: MHA EP1 stayed Japanese.)
+  late String _subDub;
+
   /// True while a new episode's stream is resolving.
   bool _resolving = false;
 
@@ -566,6 +575,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _currentEpisode = widget.initialEpisode;
+    _subDub = widget.subDub;
     _rate = _player.state.rate;
     _fallbackResolver = MiruroResolver();
     _fallbackAniSkip = AniSkipService();
@@ -2563,7 +2573,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     return ServerSheetBody(
       store: _store,
       currentServer: _store.preferredServer,
-      subDub: widget.subDub,
+      subDub: _subDub,
       currentDebrid: currentDebrid,
       compact: true,
       onPick: (({String server, String subDub, String? debrid}) result) {
@@ -2578,6 +2588,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// another server (or debrid) for THIS episode, then re-resolve the
   /// current episode through Detail's resolver and reload it at the
   /// same position.
+  ///
+  /// 0.2.33: the early return MUST compare the Sub/Dub variant too.
+  /// The old check compared server + debrid only, so picking Dub on
+  /// the server already playing (e.g. AnimeSalt Sub -> Dub) returned
+  /// without re-resolving and the old audio kept playing — the
+  /// phone-proven MHA EP1 bug (Dub tapped, Japanese kept playing,
+  /// Audio panel still showed the single Japanese track).
   Future<void> _applyServerPick(
     ({String server, String subDub, String? debrid}) picked,
   ) async {
@@ -2587,7 +2604,10 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
         : _currentStream?.source == 'Real-Debrid'
         ? 'realdebrid'
         : widget.currentDebrid;
-    if (picked.server == currentServer && picked.debrid == currentDebrid) {
+    if (_currentStream != null &&
+        picked.server == currentServer &&
+        picked.debrid == currentDebrid &&
+        picked.subDub == _subDub) {
       return;
     }
     final Duration pos = _player.state.position;
@@ -2608,6 +2628,10 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       return;
     }
     _currentStream = stream;
+    // 0.2.33: remember the variant that is now playing, so the
+    // Sources sheet seeds its filter from it and the next pick
+    // compares against the variant actually playing.
+    _subDub = picked.subDub;
     await _loadStream(stream);
     if (!mounted) return;
     unawaited(_player.seek(pos));

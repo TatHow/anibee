@@ -440,10 +440,26 @@ class _DetailScreenState extends State<DetailScreen> {
     final ResolvedStream? stream = await _resolveForEpisode(initial);
     if (stream == null) {
       if (!mounted) return;
+      // 0.2.33: the error must come from the server that just ran.
+      // Every resolver resets lastError at the start of its own
+      // resolve, so a stale error from another server can sit in
+      // the old chain — and the chain never included AnimeSalt at
+      // all, so a Dub-with-no-Hindi failure showed a generic
+      // message instead of "has no Hindi audio for this episode
+      // (it carries: ...) — try another server."
+      final String? serverError = switch (_store.preferredServer) {
+        'AnimeSalt' => _services.animesalt.lastError,
+        'Anime-Sama' => _services.animesama.lastError,
+        'AniSuge' => _services.anisuge.lastError,
+        'AniKage' => _services.anikage.lastError,
+        _ => _services.miruro.lastError,
+      };
       await _showResolveError(
-        _services.anisuge.lastError ??
+        serverError ??
+            _services.anisuge.lastError ??
             _services.anikage.lastError ??
             _services.animesama.lastError ??
+            _services.animesalt.lastError ??
             _services.miruro.lastError ??
             'No sources found for episode ${initial.number}. '
                 'Check your connection or try another server.',

@@ -283,6 +283,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Value of the "Remove from Continue Watching" picker row (0.2.17).
   static const String _removeFromContinueWatching = 'remove-cw';
 
+  /// Value of the "Open Anime" picker row (0.2.34): opens the
+  /// Detail screen without playing.
+  static const String _openAnime = 'open-anime';
+
   Future<void> _showListSheet(WatchEntry entry) async {
     final Anime anime = entry.toAnime();
     final String? current = widget.store.statusOf(anime);
@@ -291,6 +295,11 @@ class _HomeScreenState extends State<HomeScreen> {
       title: anime.title,
       selected: current,
       options: const <PremiumPickerOption<String>>[
+        // 0.2.34: open the Detail screen (episode list) without
+        // playing — tapping a Continue Watching card resumes
+        // playback, so this is the only way to reach the list
+        // from Continue Watching.
+        PremiumPickerOption(value: _openAnime, label: 'Open Anime'),
         PremiumPickerOption(value: 'watching', label: 'Move to Watching'),
         PremiumPickerOption(value: 'finished', label: 'Move to Finished'),
         PremiumPickerOption(value: 'plan', label: 'Move to To Be Watched'),
@@ -313,6 +322,10 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
     if (picked == null) return;
+    if (picked == _openAnime) {
+      widget.onOpenAnime(anime);
+      return;
+    }
     if (picked == _removeFromContinueWatching) {
       await widget.store.removeWatchEntry(entry.key);
       return;

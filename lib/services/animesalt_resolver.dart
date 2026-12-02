@@ -8,12 +8,36 @@ import '../models.dart';
 import 'anilist_service.dart';
 import 'miruro_resolver.dart';
 
-/// AnimeSalt (animesalt.cx) — real on-device resolver (0.2.32).
+/// AnimeSalt (animesalt.cx) — real on-device resolver (0.2.32,
+/// search fixed 0.2.34).
 ///
 /// Hindi/Tamil/Telugu-dubbed anime + movies (WordPress +
 /// Torofilm theme, same family as WatchAnimeWorld). The
 /// TojiX AnimeSalt v4 plugin is the reference implementation
 /// (phone-confirmed) — this is a Dart port of its chain.
+///
+/// SEARCH (0.2.34 — the S1-only + wrong-title fix): the site
+/// lists each show ONCE under its plain title, all seasons
+/// on one `/series/<slug>/` page; the season is picked via
+/// admin-ajax, never via search. A season-suffixed AniList
+/// title ("Tokyo Ghoul √A", "My Hero Academia 2", "Boku no
+/// Hero Academia 2nd Season") therefore matches NOTHING on
+/// the site — S2+ could never play — and the native-title
+/// query once returned the unrelated Attack on Titan page,
+/// which the old `hits.first` fallback trusted blindly, so
+/// Tokyo Ghoul played Attack on Titan. The search now tries
+/// each title's base variants for season 2+ (text before
+/// ':', text before '√', season/part/cour suffix removed,
+/// trailing bare number removed) and accepts a hit ONLY on
+/// an exact normalized title match — never contains, never
+/// first. A title that matches nothing fails honestly.
+///
+/// Server 2 (Plyr/Abyss) is PER-EPISODE on the site: most
+/// episodes carry it, but e.g. every Tokyo Ghoul S1/S2
+/// episode page (live 2026-12-03) has only Server 1, so
+/// those resolve honestly to "no Hindi audio — try another
+/// server" instead of playing the wrong show. Tokyo Ghoul
+/// S3 DOES carry Server 2.
 ///
 /// Chain (verified live from the VM, 2026-12-02):
 ///   `GET /?s={query}` (server-rendered) -> `article.post`
@@ -131,6 +155,63 @@ class AnimeSaltResolver {
     return _episodeUrl(seriesUrl, season, episodeNumber);
   }
 
+  /// Search variants for a title on this site (0.2.34).
+  ///
+  /// animesalt.cx lists each show ONCE under its plain title —
+  /// every season lives on the same `/series/<slug>/` page and
+  /// the season is picked via admin-ajax. A season-suffixed
+  /// AniList title ("Tokyo Ghoul √A", "My Hero Academia 2",
+  /// "Boku no Hero Academia 2nd Season") therefore matches
+  /// NOTHING on the site: S2+ could never play (0.2.34 phone
+  /// report), and the native-title query once returned the
+  /// unrelated Attack on Titan page, which the old
+  /// `hits.first` fallback trusted blindly — Tokyo Ghoul
+  /// played Attack on Titan.
+  ///
+  /// For season 1 the title is used as-is (today's proven
+  /// behaviour). For season 2+, each title also yields base
+  /// variants — the text before the first ':', the text
+  /// before '√', the title with a season/part/cour suffix
+  /// removed, and the title with a trailing bare number
+  /// removed — tried after the full title. The site search
+  /// is strict (a suffixed query returns zero hits), so the
+  /// plain base title is what finds the series page; the
+  /// season itself travels via admin-ajax, never the search.
+  /// Pure — unit-tested.
+  static List<String> baseTitleVariants(String title, int season) {
+    final List<String> out = <String>[];
+    void add(String v) {
+      final String t = _stripParens(v).trim();
+      if (t.isNotEmpty && !out.contains(t)) out.add(t);
+    }
+
+    add(title);
+    if (season <= 1) return out;
+    // "Demon Slayer: Kimetsu no Yaiba Entertainment District Arc"
+    // -> "Demon Slayer"; "Tokyo Ghoul: Root A" -> "Tokyo Ghoul".
+    final int colon = title.indexOf(':');
+    if (colon > 0) add(title.substring(0, colon));
+    // "Tokyo Ghoul √A" -> "Tokyo Ghoul" (also the no-space
+    // native form "トーキョーグール√A").
+    final int root = title.indexOf('√');
+    if (root > 0) add(title.substring(0, root));
+    // "Boku no Hero Academia 2nd Season" -> "Boku no Hero
+    // Academia"; "Attack on Titan Season 2" -> "Attack on Titan";
+    // "X Part 2" / "X Cour 1" likewise.
+    add(
+      title.replaceAll(
+        RegExp(
+          r'\s+(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+)$',
+          caseSensitive: false,
+        ),
+        '',
+      ),
+    );
+    // "My Hero Academia 2" -> "My Hero Academia".
+    add(title.replaceAll(RegExp(r'\s+\d+$'), ''));
+    return out;
+  }
+
   /// Season number for [anime]: the selected season's chain
   /// position (0.2.30) first, then a "Season N" / "Part N"
   /// parse of the title, else 1.
@@ -227,6 +308,7 @@ class AnimeSaltResolver {
   /// native, then the catalogue title) and return the
   /// best-matching series/movie URL.
   Future<String?> _searchSeriesUrl(Anime anime) async {
+    final int season = _seasonNumber(anime);
     final List<String> queries = <String>[];
     try {
       final int? anilistId =
@@ -245,37 +327,42 @@ class AnimeSaltResolver {
       if (queries.isEmpty) queries.add(anime.title);
     }
     for (final String q in queries) {
-      final String? url = await _searchOnce(q);
+      final String? url = await _searchOnce(q, season);
       if (url != null) return url;
     }
     return null;
   }
 
-  Future<String?> _searchOnce(String query) async {
+  /// One search attempt (0.2.34): tries the title's base
+  /// variants in order and accepts a hit ONLY when the
+  /// site's title equals the queried variant (normalized).
+  /// No contains-match, no `hits.first` fallback — the site
+  /// search returns unrelated hits for season-suffixed and
+  /// native titles (Tokyo Ghoul √A's native query returned
+  /// Attack on Titan), and trusting one plays the wrong
+  /// show. A title that matches nothing returns null, so
+  /// the caller falls through to the next query instead.
+  Future<String?> _searchOnce(String query, int season) async {
     try {
-      final http.Response resp = await _client
-          .get(
-            Uri.parse(
-              '$_base/?s=${Uri.encodeQueryComponent(query.trim())}',
-            ),
-            headers: _pageHeaders(null),
-          )
-          .timeout(const Duration(seconds: 12));
-      if (resp.statusCode != 200) return null;
-      final List<AnimeSaltHit> hits = parseSearchResults(resp.body);
-      if (hits.isEmpty) return null;
-      final String normQ = normalizeTitle(_stripParens(query));
-      String? pick(bool Function(AnimeSaltHit) test) =>
-          hits.where(test).map((AnimeSaltHit h) => h.href).firstOrNull;
-      return pick(
-            (AnimeSaltHit h) =>
-                normalizeTitle(_stripParens(h.title)) == normQ,
-          ) ??
-          pick((AnimeSaltHit h) {
-            final String n = normalizeTitle(_stripParens(h.title));
-            return n.contains(normQ) || normQ.contains(n);
-          }) ??
-          hits.first.href;
+      for (final String variant in baseTitleVariants(query, season)) {
+        final http.Response resp = await _client
+            .get(
+              Uri.parse(
+                '$_base/?s=${Uri.encodeQueryComponent(variant.trim())}',
+              ),
+              headers: _pageHeaders(null),
+            )
+            .timeout(const Duration(seconds: 12));
+        if (resp.statusCode != 200) continue;
+        final List<AnimeSaltHit> hits = parseSearchResults(resp.body);
+        final String normVariant = normalizeTitle(_stripParens(variant));
+        for (final AnimeSaltHit hit in hits) {
+          if (normalizeTitle(_stripParens(hit.title)) == normVariant) {
+            return hit.href;
+          }
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }

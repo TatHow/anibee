@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anibee/models.dart';
+import 'package:anibee/services/anilist_service.dart';
 import 'package:anibee/services/animesalt_resolver.dart';
 import 'package:anibee/services/miruro_resolver.dart';
 import 'package:flutter/material.dart';
@@ -42,6 +43,19 @@ import 'package:http/testing.dart';
 ///   403s from the VM, so its language cannot be verified.
 /// - No subtitle tracks on the abyssplayer page — Sub plays
 ///   Japanese audio with no subtitles from this source.
+/// - 0.2.34 SEARCH FIX (phone report 2026-12-03: only S1
+///   played; Tokyo Ghoul played Attack on Titan): the site
+///   lists each show once under its plain title, so a
+///   season-suffixed AniList title matches nothing, and the
+///   native-title query returns the unrelated Attack on
+///   Titan page. The search now tries base-title variants
+///   for season 2+ (see baseTitleVariants) and accepts a hit
+///   ONLY on an exact normalized title match — never
+///   contains, never hits.first. Server 2 is per-episode:
+///   every Tokyo Ghoul S1/S2 episode page has only Server 1
+///   (live 2026-12-03), so those fail honestly with "no
+///   Hindi audio" instead of playing the wrong show; TG S3
+///   DOES carry Server 2.
 void main() {
   String fixture(String name) =>
       File('test/fixtures/$name').readAsStringSync();
@@ -192,6 +206,67 @@ void main() {
     });
   });
 
+  group('base title variants (0.2.34)', () {
+    test('season 1 uses the title as-is — no stripping', () {
+      expect(
+        AnimeSaltResolver.baseTitleVariants('Jujutsu Kaisen 0', 1),
+        <String>['Jujutsu Kaisen 0'],
+      );
+      expect(
+        AnimeSaltResolver.baseTitleVariants('Tokyo Ghoul', 1),
+        <String>['Tokyo Ghoul'],
+      );
+    });
+
+    test('Tokyo Ghoul √A -> Tokyo Ghoul', () {
+      final List<String> v =
+          AnimeSaltResolver.baseTitleVariants('Tokyo Ghoul √A', 2);
+      expect(v.first, 'Tokyo Ghoul √A');
+      expect(v, contains('Tokyo Ghoul'));
+    });
+
+    test('Tokyo Ghoul: Root A -> Tokyo Ghoul', () {
+      expect(
+        AnimeSaltResolver.baseTitleVariants('Tokyo Ghoul: Root A', 2),
+        contains('Tokyo Ghoul'),
+      );
+    });
+
+    test('My Hero Academia 2 -> My Hero Academia', () {
+      expect(
+        AnimeSaltResolver.baseTitleVariants('My Hero Academia 2', 2),
+        contains('My Hero Academia'),
+      );
+    });
+
+    test('Boku no Hero Academia 2nd Season -> Boku no Hero Academia', () {
+      expect(
+        AnimeSaltResolver.baseTitleVariants(
+          'Boku no Hero Academia 2nd Season',
+          2,
+        ),
+        contains('Boku no Hero Academia'),
+      );
+    });
+
+    test('Demon Slayer arc title -> Demon Slayer', () {
+      expect(
+        AnimeSaltResolver.baseTitleVariants(
+          'Demon Slayer: Kimetsu no Yaiba Entertainment District Arc',
+          2,
+        ),
+        contains('Demon Slayer'),
+      );
+    });
+
+    test('Attack on Titan Season 2 -> Attack on Titan', () {
+      expect(
+        AnimeSaltResolver.baseTitleVariants('Attack on Titan Season 2', 2),
+        contains('Attack on Titan'),
+      );
+    });
+  });
+
   group('full resolve (MockClient plays the recordings back)', () {
     MockClient recordedClient() {
       return MockClient((http.Request req) async {
@@ -314,6 +389,205 @@ void main() {
       expect(stream, isNotNull);
       expect(stream!.source, 'AnimeSalt');
     });
+
+    test(
+      'Tokyo Ghoul S2 EP1 Dub resolves to Tokyo Ghoul 2x1, never Attack on Titan (0.2.34)',
+      () async {
+        // Live site behaviour (2026-12-03, curl-verified):
+        // every season-suffixed query for Tokyo Ghoul √A
+        // returns ZERO hits, and the native-title query
+        // returns the unrelated Attack on Titan page. The
+        // old code trusted `hits.first` and played AOT.
+        // The fix: search the base title and accept only an
+        // exact title match.
+        final List<String> requested = <String>[];
+        String searchPage(String title, String href) =>
+            '<article class="post"><h2 class="entry-title">$title</h2>'
+            '<a class="lnk-blk" href="$href"></a></article>';
+        const String emptyPage = '<html><body></body></html>';
+        final MockClient client = MockClient((http.Request req) async {
+          final String url = req.url.toString();
+          requested.add(url);
+          if (url.contains('graphql.anilist.co')) {
+            // Response.bytes: the native title is non-ASCII
+            // and http.Response(String) is Latin-1 only.
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode(<String, Object>{
+                  'data': <String, Object>{
+                    'Media': <String, Object>{
+                      'title': <String, Object>{
+                        'romaji': 'Tokyo Ghoul √A',
+                        'english': 'Tokyo Ghoul: Root A',
+                        'native': '東京喰種トーキョーグール√A',
+                      },
+                      'seasonYear': 2015,
+                      'format': 'TV',
+                      'episodes': 12,
+                      'status': 'FINISHED',
+                    },
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (url.contains('animesalt.cx/?s=')) {
+            final String q = req.url.queryParameters['s'] ?? '';
+            String body;
+            switch (q) {
+              case 'Tokyo Ghoul':
+                body = searchPage(
+                  'Tokyo Ghoul',
+                  'https://animesalt.cx/series/tokyo-ghoul/',
+                );
+              case '東京喰種トーキョーグール√A':
+                body = searchPage(
+                  'Attack on Titan',
+                  'https://animesalt.cx/series/attack-on-titan/',
+                );
+              default:
+                body = emptyPage;
+            }
+            return http.Response.bytes(utf8.encode(body), 200);
+          }
+          if (url.contains('/series/tokyo-ghoul/')) {
+            return http.Response.bytes(
+              utf8.encode(
+                '<div data-post="1813" data-season="1" '
+                'data-season="2" data-season="3"></div>',
+              ),
+              200,
+            );
+          }
+          if (url.contains('/wp-admin/admin-ajax.php')) {
+            final StringBuffer sb = StringBuffer();
+            if (req.body.contains('season=2')) {
+              for (int ep = 1; ep <= 12; ep++) {
+                sb.write(
+                  '<article class="episodes">'
+                  '<h2 class="entry-title">2x$ep</h2>'
+                  '<a href="https://animesalt.cx/episode/tokyo-ghoul-2x$ep/">'
+                  'x</a></article>',
+                );
+              }
+            }
+            return http.Response.bytes(utf8.encode(sb.toString()), 200);
+          }
+          if (url.contains('/episode/tokyo-ghoul-2x1/')) {
+            return http.Response.bytes(
+              utf8.encode(fixture('animesalt_ep_ds_1x1.html')),
+              200,
+            );
+          }
+          if (url.contains('player.abyssplayer.com/')) {
+            return http.Response.bytes(
+              utf8.encode(fixture('animesalt_abyss_jp.html')),
+              200,
+            );
+          }
+          if (url.contains('enc-dec.app/api/dec-abyss')) {
+            return http.Response.bytes(
+              utf8.encode(fixture('animesalt_decabyss_jp.json')),
+              200,
+            );
+          }
+          return http.Response('not found: $url', 404);
+        });
+        final AnimeSaltResolver resolver = AnimeSaltResolver(
+          client: client,
+          anilist: AniListService(client: client),
+        );
+        const Anime tgS2 = Anime(
+          id: 'tg-s2',
+          anilistId: 20975,
+          title: 'Tokyo Ghoul √A',
+          rating: 0,
+          year: 2015,
+          episodeCount: 12,
+          genres: <String>[],
+          synopsis: '',
+          gradient: <Color>[Color(0xFF000000), Color(0xFF000000)],
+          seasonNumber: 2,
+        );
+        final ResolvedStream? stream = await resolver.resolve(
+          anime: tgS2,
+          episodeNumber: 1,
+          subDub: 'Dub',
+        );
+        expect(stream, isNotNull);
+        expect(stream!.source, 'AnimeSalt');
+        expect(stream.label, contains('Hindi'));
+        expect(stream.url, contains('sssrr.org/sora/'));
+        // The episode page fetched must be Tokyo Ghoul 2x1 —
+        // and the poison Attack on Titan hit must never be
+        // fetched at all.
+        expect(
+          requested.any(
+            (String u) => u.contains('/episode/tokyo-ghoul-2x1/'),
+          ),
+          isTrue,
+        );
+        expect(
+          requested.any((String u) => u.contains('attack-on-titan')),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'search returning only an unrelated hit fails honestly, never plays it (0.2.34)',
+      () async {
+        final MockClient client = MockClient((http.Request req) async {
+          final String url = req.url.toString();
+          if (url.contains('graphql.anilist.co')) {
+            // Response.bytes: anilistIdentityJson carries a
+            // non-ASCII native title and http.Response(String)
+            // is Latin-1 only.
+            return http.Response.bytes(
+              utf8.encode(anilistIdentityJson('No Such Anime', 'No Such Anime')),
+              200,
+            );
+          }
+          if (url.contains('animesalt.cx/?s=')) {
+            // Every query returns the same unrelated hit —
+            // the old `hits.first` fallback would have
+            // played it.
+            return http.Response.bytes(
+              utf8.encode(
+                '<article class="post">'
+                '<h2 class="entry-title">Attack on Titan</h2>'
+                '<a class="lnk-blk" href="https://animesalt.cx/series/attack-on-titan/"></a>'
+                '</article>',
+              ),
+              200,
+            );
+          }
+          return http.Response('not found', 404);
+        });
+        final AnimeSaltResolver resolver = AnimeSaltResolver(
+          client: client,
+          anilist: AniListService(client: client),
+        );
+        const Anime unknown = Anime(
+          id: 'x',
+          title: 'No Such Anime Xyz',
+          rating: 0,
+          year: 2020,
+          episodeCount: 12,
+          genres: <String>[],
+          synopsis: '',
+          gradient: <Color>[Color(0xFF000000), Color(0xFF000000)],
+        );
+        final ResolvedStream? stream = await resolver.resolve(
+          anime: unknown,
+          episodeNumber: 1,
+          subDub: 'Sub',
+        );
+        expect(stream, isNull);
+        expect(resolver.lastError, contains('Could not find'));
+      },
+    );
 
     test('missing language fails honestly, never substitutes', () async {
       final AnimeSaltResolver resolver = AnimeSaltResolver(

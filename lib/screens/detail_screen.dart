@@ -822,15 +822,19 @@ class _DetailScreenState extends State<DetailScreen> {
                   ),
                 ),
               ),
+              // 0.2.35: collapsed to ~3 lines by default with a
+              // "More" tap to expand (and "Less" to collapse) — the
+              // full text used to fill the whole screen.
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  _anime.synopsis,
-                  style: TextStyle(
+                child: _ExpandableSynopsis(
+                  text: _anime.synopsis,
+                  textStyle: TextStyle(
                     color: primaryText,
                     fontSize: 14,
                     height: 1.5,
                   ),
+                  accent: accent,
                 ),
               ),
               // Server row (Anilili style, above the episodes list):
@@ -1143,6 +1147,99 @@ class _PosterHero extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 0.2.35: expandable synopsis. Collapsed to 3 lines by default
+/// with a clearly tappable accent "More" (chevron down) to read
+/// the whole text; expanded it shows "Less" (chevron up) to
+/// collapse again. The toggle only appears when the text actually
+/// overflows 3 lines — short synopses show no toggle. A new
+/// synopsis (season switch / details load) resets to collapsed.
+class _ExpandableSynopsis extends StatefulWidget {
+  const _ExpandableSynopsis({
+    required this.text,
+    required this.textStyle,
+    required this.accent,
+  });
+
+  final String text;
+  final TextStyle textStyle;
+  final Color accent;
+
+  @override
+  State<_ExpandableSynopsis> createState() => _ExpandableSynopsisState();
+}
+
+class _ExpandableSynopsisState extends State<_ExpandableSynopsis> {
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(_ExpandableSynopsis oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) _expanded = false;
+  }
+
+  bool _overflows(BoxConstraints constraints) {
+    final TextPainter painter = TextPainter(
+      text: TextSpan(text: widget.text, style: widget.textStyle),
+      textDirection: TextDirection.ltr,
+      maxLines: 3,
+    )..layout(maxWidth: constraints.maxWidth);
+    return painter.didExceedMaxLines;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool showToggle = _overflows(constraints);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              widget.text,
+              style: widget.textStyle,
+              maxLines: _expanded ? null : 3,
+              overflow: _expanded
+                  ? TextOverflow.visible
+                  : TextOverflow.ellipsis,
+            ),
+            if (showToggle) ...<Widget>[
+              const SizedBox(height: 4),
+              InkWell(
+                onTap: () => setState(() => _expanded = !_expanded),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        _expanded ? 'Less' : 'More',
+                        style: TextStyle(
+                          color: widget.accent,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        _expanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        color: widget.accent,
+                        size: 18,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 }

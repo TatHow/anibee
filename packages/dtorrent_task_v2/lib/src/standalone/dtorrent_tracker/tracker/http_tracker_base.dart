@@ -89,7 +89,10 @@ mixin HttpTrackerBase {
     // if (_queryStr.isNotEmpty) _queryStr = _queryStr.substring(1); scrape
     var str = _rawUrl;
     str = '${url.origin}${url.path}?';
-    if (!str.contains('?')) str += '?';
+    // 0.2.38: queryStr starts with '&' (fold seed) — strip it so
+    // the URL is `announce?compact=1&...`, not `announce?&compact=1`
+    // (strict tracker parsers can reject the empty first pair).
+    if (queryStr.startsWith('&')) queryStr = queryStr.substring(1);
     str += queryStr;
     return str;
   }
@@ -142,11 +145,21 @@ mixin HttpTrackerBase {
       var uri = Uri.parse(url);
       _httpClient?.close();
       _httpClient = HttpClient();
+      // 0.2.38: bounded announce. Without timeouts, an announce to
+      // a filtered tracker port (mobile networks) hung past the
+      // whole 60s peer-search window — no peers, no error, no
+      // retry (phone: 152 seeders, found 7, none connected).
+      // 10s connect + 15s overall, then the retry loop takes over.
+      _httpClient!.connectionTimeout = const Duration(seconds: 10);
+      _httpClient!.userAgent = 'AniBee/0.2.38';
       _request?.abort();
-      _request = await _httpClient?.getUrl(uri);
-      var response = await _request?.close();
-
-      var datas = await _receiveResponseData(response);
+      _request = await _httpClient
+          ?.getUrl(uri)
+          .timeout(const Duration(seconds: 15));
+      var response =
+          await _request?.close().timeout(const Duration(seconds: 15));
+      var datas = await _receiveResponseData(response)
+          .timeout(const Duration(seconds: 15));
       await _clear();
       return processResponseData(Uint8List.fromList(datas)) as T?;
     } catch (e) {

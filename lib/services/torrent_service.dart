@@ -32,6 +32,7 @@ class TorrentProgress {
     required this.speedBytesPerSec,
     required this.peers,
     this.peersFound = 0,
+    this.trackerLines = const <String>[],
     required this.paused,
     required this.complete,
   });
@@ -54,6 +55,12 @@ class TorrentProgress {
   /// tells apart tracker failure from peer-connect failure — the
   /// 0.2.36 UI could not, it just spun on "Connecting to peers...".
   final int peersFound;
+
+  /// Per-tracker announce results (0.2.38), e.g.
+  /// 'tracker.opentrackr.org: 50 peers' / 'nyaa.tracker.wf: error:
+  /// timeout'. Shown small in the connecting dialog so the next
+  /// phone test proves which trackers answered.
+  final List<String> trackerLines;
   final bool paused;
   final bool complete;
 
@@ -66,6 +73,11 @@ class TorrentProgress {
     }
     return '${(speedBytesPerSec / 1024 / 1024).toStringAsFixed(1)} MB/s';
   }
+
+  /// Tracker diagnostics as small multiline text for the
+  /// connecting dialog / failure message ('' when none yet).
+  String get trackerSummary =>
+      trackerLines.isEmpty ? '' : '\n${trackerLines.join('\n')}';
 }
 
 /// A partially-downloaded torrent found on disk (from an earlier
@@ -374,10 +386,10 @@ class TorrentService {
           have == 0 &&
           DateTime.now().difference(started) > _zeroPeerTimeout) {
         await stopSession();
-        throw const TorrentException(
+        throw TorrentException(
           'No peers found — trackers/DHT gave nobody in 60s. '
           'Your network may block torrent traffic; try another '
-          'release or Wi-Fi.',
+          'release or Wi-Fi.${p.trackerSummary}',
         );
       }
       onStatus?.call(
@@ -385,7 +397,7 @@ class TorrentService {
             ? 'Buffering… ${p.percentLabel} · ${p.speedLabel} · '
                   '${p.peers} peers connected'
             : 'Connecting to peers… found ${p.peersFound} · '
-                  'connected 0 · ${elapsed}s',
+                  'connected 0 · ${elapsed}s${p.trackerSummary}',
       );
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
@@ -396,7 +408,7 @@ class TorrentService {
       throw TorrentException(
         'Torrent too slow to start — found ${p.peersFound} peers, '
         '${p.peers} connected, ${p.percentLabel} downloaded. '
-        'Try a release with more seeders.',
+        'Try a release with more seeders.${p.trackerSummary}',
       );
     }
     return session;
@@ -489,23 +501,23 @@ class TorrentService {
       }
       final Duration elapsed = DateTime.now().difference(started);
       if (p.peersFound == 0 && elapsed > _zeroPeerTimeout) {
-        const String reason =
+        final String reason =
             'No peers found — trackers/DHT gave nobody in 60s. '
             'Your network may block torrent traffic; try another '
-            'release or Wi-Fi.';
+            'release or Wi-Fi.${p.trackerSummary}';
         await _failDownload(session, reason);
-        throw const TorrentException(reason);
+        throw TorrentException(reason);
       }
       if (elapsed > _bufferTimeout) {
         final String reason =
             'Found ${p.peersFound} peers but none connected in '
-            '90s. Try a release with more seeders.';
+            '90s. Try a release with more seeders.${p.trackerSummary}';
         await _failDownload(session, reason);
         throw TorrentException(reason);
       }
       onStatus?.call(
         'Connecting to peers… found ${p.peersFound} · connected 0 '
-        '· ${elapsed.inSeconds}s',
+        '· ${elapsed.inSeconds}s${p.trackerSummary}',
       );
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
@@ -1067,6 +1079,7 @@ class TorrentService {
 
   DateTime _lastStoreSync = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastDhtRequest = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastReannounce = DateTime.fromMillisecondsSinceEpoch(0);
 
   void _startPolling(TorrentSession session) {
     _pollTimer?.cancel();
@@ -1102,6 +1115,9 @@ class TorrentService {
         speedBytesPerSec: speed < 0 ? 0 : speed,
         peers: task.connectedPeersNumber,
         peersFound: task.allPeersNumber,
+        trackerLines: task.trackerDiagnostics.entries
+            .map((MapEntry<String, String> e) => '${e.key}: ${e.value}')
+            .toList(),
         paused: old.paused,
         complete: complete,
       );
@@ -1120,6 +1136,19 @@ class TorrentService {
         _lastDhtRequest = now;
         try {
           task.requestPeersFromDHT();
+        } catch (_) {}
+      }
+      // 0.2.38: while nobody is connected, re-announce trackers
+      // every 25s — fresh peer lists keep arriving instead of one
+      // announce at start + a 30-minute interval. In-flight
+      // announces are not stacked (engine guard).
+      if (!complete &&
+          !old.paused &&
+          progress.peers == 0 &&
+          now.difference(_lastReannounce) > const Duration(seconds: 25)) {
+        _lastReannounce = now;
+        try {
+          task.reannounceTrackers();
         } catch (_) {}
       }
       if (session.isDownload) {

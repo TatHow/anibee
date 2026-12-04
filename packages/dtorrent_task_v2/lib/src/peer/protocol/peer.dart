@@ -101,7 +101,10 @@ enum PeerType { tcp, utp }
 enum PeerMode { regular, metadataOnly }
 
 /// 30 Seconds
-const defaultConnectTimeout = 30;
+// 0.2.38: 12s (was 30s) — dead/unreachable peers cycle out fast
+// so reconnects and fresh tracker peers get tried within the
+// connecting window instead of one 30s hang eating half of it.
+const defaultConnectTimeout = 12;
 
 enum PeerSource { tracker, dht, pex, lsd, incoming, manual, holepunch }
 

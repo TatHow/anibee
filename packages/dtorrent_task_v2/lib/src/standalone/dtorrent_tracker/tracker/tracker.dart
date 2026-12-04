@@ -44,6 +44,11 @@ abstract class Tracker with EventsEmittable<TrackerEvent> {
 
   bool _running = false;
 
+  /// True while an announce request is in flight (0.2.38) —
+  /// restart() must not stack a second announce on the same
+  /// tracker (shared HttpClient state).
+  bool _announcing = false;
+
   AnnounceOptionsProvider? provider;
 
   ///
@@ -79,6 +84,7 @@ abstract class Tracker with EventsEmittable<TrackerEvent> {
   ///
   Future<bool> restart() async {
     if (isDisposed) throw Exception('This tracker was disposed');
+    if (_announcing) return false;
     stopIntervalAnnounce();
     _running = false;
     return start();
@@ -101,6 +107,7 @@ abstract class Tracker with EventsEmittable<TrackerEvent> {
     }
     events.emit(TrackerAnnounceStartEvent(this));
     PeerEvent? result;
+    _announcing = true;
     try {
       result = await announce(event, await _announceOptions);
       if (result != null) {
@@ -110,6 +117,8 @@ abstract class Tracker with EventsEmittable<TrackerEvent> {
     } catch (e) {
       events.emit(TrackerAnnounceErrorEvent(this, e));
       return false;
+    } finally {
+      _announcing = false;
     }
     int? interval;
     if (result != null) {

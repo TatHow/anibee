@@ -45,3 +45,17 @@ Patches:
 
 Everything else is byte-identical to pub.dev 0.6.0. If upstream
 fixes the LSD hang, drop this fork and the dependency_override.
+
+## 0.2.38 peer discovery/connect (phone: 152 seeders, found 7, connected 0)
+
+- HTTP announce had NO timeouts: a filtered tracker port hung the
+  announce past the whole 60s search window (no peers/error/retry).
+  Now 10s connect + 15s overall, User-Agent set, leading-& query fixed.
+- numwant 50 -> 200; peer TCP connect timeout 30s -> 12s (parallel
+  attempts already; dead peers cycle faster).
+- Tracker._announcing guard: restart() never stacks announces.
+- task.trackerDiagnostics (host -> 'n peers'/'error: timeout'/
+  'announcing…') + task.reannounceTrackers(); app re-announces every
+  25s while 0 connected and shows per-tracker lines in the dialog.
+- MSE/protocol encryption stays OFF (library layer is not proven
+  interop MSE; qBittorrent-default peers accept unencrypted).

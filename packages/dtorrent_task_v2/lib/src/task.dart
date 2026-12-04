@@ -113,6 +113,18 @@ abstract class TorrentTask with EventsEmittable<TaskEvent> {
     );
   }
   void startAnnounceUrl(Uri url, Uint8List infoHash);
+
+  /// Re-announce every tracker now (0.2.38) — used while nobody
+  /// is connected so fresh peers keep arriving instead of waiting
+  /// out the tracker's long interval. In-flight announces are
+  /// not stacked.
+  void reannounceTrackers();
+
+  /// Per-tracker diagnostics (0.2.38): tracker host → last result
+  /// ('announcing…', 'n peers', 'error: …'). For the connecting
+  /// dialog so a phone test shows which trackers answered.
+  Map<String, String> get trackerDiagnostics;
+
   TorrentModel get metaInfo;
 
   // The name of the torrent
@@ -628,6 +640,18 @@ class _TorrentTask
   final Set<InternetAddress> _comingIp = {};
 
   EventsListener<tracker.TorrentAnnounceEvent>? trackerListener;
+
+  /// Per-tracker last announce result (0.2.38 diagnostics).
+  final Map<String, String> _trackerDiagnostics = <String, String>{};
+
+  @override
+  Map<String, String> get trackerDiagnostics =>
+      Map<String, String>.unmodifiable(_trackerDiagnostics);
+
+  @override
+  void reannounceTrackers() {
+    _tracker?.restartAll();
+  }
   EventsListener<peer_events.PeerEvent>? peersManagerListener;
   EventsListener<DownloadFileManagerEvent>? fileManagerListener;
   EventsListener<PieceManagerEvent>? pieceManagerListener;
@@ -1059,6 +1083,8 @@ class _TorrentTask
 
   void _processTrackerPeerEvent(tracker.AnnouncePeerEventEvent event) {
     if (event.event == null) return;
+    _trackerDiagnostics[event.source.announceUrl.host] =
+        '${event.event!.peers.length} peers';
     _applyTrackerExternalIp(event.event!);
     var ps = event.event!.peers;
     if (ps.isNotEmpty) {
@@ -1433,6 +1459,18 @@ class _TorrentTask
     lsdListener = _lsd?.createListener();
     trackerListener
         ?.on<tracker.AnnouncePeerEventEvent>(_processTrackerPeerEvent);
+    trackerListener?.on<tracker.AnnounceTrackerStartEvent>(
+      (tracker.AnnounceTrackerStartEvent event) {
+        _trackerDiagnostics[event.source.announceUrl.host] = 'announcing…';
+      },
+    );
+    trackerListener?.on<tracker.AnnounceErrorEvent>(
+      (tracker.AnnounceErrorEvent event) {
+        final Object? e = event.error;
+        _trackerDiagnostics[event.source.announceUrl.host] =
+            'error: ${e is TimeoutException ? 'timeout' : e.runtimeType}';
+      },
+    );
 
     peersManagerListener
       ?..on<PeerAllowFast>(_processAllowFast)
@@ -2120,7 +2158,9 @@ class _TorrentTask
       'downloaded': downloaded,
       'uploaded': _stateUploaded,
       'left': left < 0 ? 0 : left,
-      'numwant': 50,
+      // 0.2.38: ask for 200 peers per announce (was 50) — more
+      // candidates to try in parallel when most are unreachable.
+      'numwant': 200,
       'compact': 1,
       'peerId': _peerId,
       'port': _serverPort

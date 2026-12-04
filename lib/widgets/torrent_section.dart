@@ -11,22 +11,23 @@ import '../theme.dart';
 /// "Torrent Stream" tab content on the Detail screen (0.2.36 as a
 /// section below episodes; 0.2.37 moved into its own tab) —
 /// separate from the server picker / Sources list. P2P only, no
-/// debrid. Each row offers Play (stream while downloading) and
-/// Download (keep the file, Downloads tab).
+/// debrid.
 ///
-/// - Series: results for one episode (stepper to change it; default =
-///   the episode PLAY would open). Movies: title-only search, no
-///   episode number, no stepper.
+/// Flow (0.2.38, user request): series shows episode boxes
+/// (EP 1, EP 2, … — same 5-column grid style as the Online tab);
+/// tapping a box opens a bottom-sheet popup listing that
+/// episode's torrent links with seeders; choosing one closes the
+/// popup and starts streaming (connecting dialog in Detail).
+/// Movies have no boxes — one torrent entry button opens the
+/// same popup with the movie's torrents.
+///
 /// - Every row shows: source + title + quality badge + seeder count
-///   + size. 2160p ("4K") sorts first — the user wants movies in 4K.
+///   + size, Play + Download buttons. 2160p ("4K") sorts first.
 /// - 0-seeder torrents hide behind a "Show dead torrents" toggle
 ///   (default off); a 0-seeder result is never auto-selected.
-/// - No-results / source-down shows an honest message + Retry, never
-///   a fake stream.
-/// - Tapping a row starts streaming in the full player (via
-///   [onPlayTorrent]); a running session shows its progress +
-///   pause/resume here, and a partial download shows "Resume • n%".
-/// - Removing a download deletes its partial files ([onRemove]).
+/// - Sheet loading/empty states are honest, never a fake stream.
+/// - A running session shows its progress + pause/resume on the
+///   tab, and a partial download shows "Resume • n%" in the sheet.
 class TorrentSection extends StatefulWidget {
   const TorrentSection({
     super.key,
@@ -39,6 +40,8 @@ class TorrentSection extends StatefulWidget {
   });
 
   final Anime anime;
+
+  /// Default selected episode box (next unwatched, from Detail).
   final int initialEpisode;
   final TorrentSearchService search;
   final TorrentService torrents;
@@ -60,31 +63,26 @@ class _TorrentSectionState extends State<TorrentSection> {
   late int _episode;
   bool get _isMovie => widget.anime.isMovie;
 
-  List<TorrentResult> _results = <TorrentResult>[];
-  List<String> _errors = <String>[];
-  bool _loading = false;
-  bool _showDead = false;
-  bool _showAll = false;
-
-  /// infoHash -> partial download on disk (for "Resume • n%").
-  Map<String, TorrentPartial> _partials = <String, TorrentPartial>{};
-
-  /// Guards stale search responses (episode changed mid-search).
-  int _searchGen = 0;
+  /// Episode boxes per range page (same 100 as the Online grid).
+  static const int kRangeSize = 100;
+  late int _rangeStart;
 
   @override
   void initState() {
     super.initState();
     _episode = widget.initialEpisode;
-    unawaited(_search());
+    _rangeStart = ((_episode - 1) ~/ kRangeSize) * kRangeSize + 1;
   }
 
   @override
   void didUpdateWidget(TorrentSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.anime.id != widget.anime.id) {
+    // New title, or same title switched season (Detail season
+    // picker) — the episode boxes follow the season.
+    if (oldWidget.anime.id != widget.anime.id ||
+        oldWidget.anime.seasonNumber != widget.anime.seasonNumber) {
       _episode = widget.initialEpisode;
-      unawaited(_search());
+      _rangeStart = ((_episode - 1) ~/ kRangeSize) * kRangeSize + 1;
     }
   }
 
@@ -97,6 +95,310 @@ class _TorrentSectionState extends State<TorrentSection> {
     return titles;
   }
 
+  /// Tap an episode box (or the movie entry): select it and open
+  /// the torrent-links popup for it.
+  Future<void> _openSheet(int? episode) async {
+    if (episode != null) setState(() => _episode = episode);
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: isDark ? AppTheme.cardDark : AppTheme.cardLight,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (BuildContext context) => _TorrentSheet(
+        anime: widget.anime,
+        episode: episode,
+        titles: _titles,
+        search: widget.search,
+        torrents: widget.torrents,
+        onPlayTorrent: widget.onPlayTorrent,
+        onDownloadTorrent: widget.onDownloadTorrent,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color accent = Theme.of(context).colorScheme.primary;
+    final Color primaryText = isDark
+        ? AppTheme.textPrimaryDark
+        : AppTheme.textPrimaryLight;
+    final Color secondaryText = isDark
+        ? AppTheme.textSecondaryDark
+        : AppTheme.textSecondaryLight;
+    final Color card = isDark ? AppTheme.cardDark : AppTheme.cardLight;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          // Active session: progress + pause/resume + remove, so a
+          // download started from the popup stays visible here.
+          ValueListenableBuilder<TorrentSession?>(
+            valueListenable: widget.torrents.activeSession,
+            builder:
+                (BuildContext context, TorrentSession? session, Widget? _) {
+                  if (session == null) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: _ActiveSessionCard(
+                      session: session,
+                      cardColor: card,
+                      primaryText: primaryText,
+                      secondaryText: secondaryText,
+                      accent: accent,
+                      onPause: () => widget.torrents.pauseSession(),
+                      onResume: () => widget.torrents.resumeSession(),
+                      onRemove: () =>
+                          widget.torrents.stopSession(deleteFiles: true),
+                    ),
+                  );
+                },
+          ),
+          if (_isMovie)
+            _movieEntry(card, primaryText, secondaryText, accent)
+          else if (widget.anime.episodeCount > 0)
+            _episodeBoxes(card, primaryText, secondaryText, accent),
+        ],
+      ),
+    );
+  }
+
+  /// Movies: no episode boxes — one entry that opens the popup.
+  Widget _movieEntry(
+    Color card,
+    Color primaryText,
+    Color secondaryText,
+    Color accent,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          'TORRENTS',
+          style: TextStyle(
+            color: secondaryText,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 10),
+        InkWell(
+          onTap: () => unawaited(_openSheet(null)),
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: card,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.play_circle_fill_rounded, color: accent, size: 28),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Find torrent links',
+                        style: TextStyle(
+                          color: primaryText,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Seeders ke saath links dikhenge — choose karke play karo',
+                        style: TextStyle(color: secondaryText, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded, color: secondaryText),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Episode boxes (0.2.38): 5-column grid, same cell style as the
+  /// Online tab's number grid; the selected episode is filled
+  /// accent. Long series page by 100 with range chips, like Online.
+  /// Tapping a box opens the torrent-links popup for that episode.
+  Widget _episodeBoxes(
+    Color card,
+    Color primaryText,
+    Color secondaryText,
+    Color accent,
+  ) {
+    final int total = widget.anime.episodeCount;
+    final int end = (_rangeStart + kRangeSize - 1).clamp(1, total);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Text(
+              'EPISODES',
+              style: TextStyle(
+                color: secondaryText,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.5,
+              ),
+            ),
+            Text(
+              '$total Episodes',
+              style: TextStyle(
+                color: accent,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Episode pe tap karo — torrent links popup mein dikhenge',
+          style: TextStyle(color: secondaryText, fontSize: 12),
+        ),
+        if (total > kRangeSize) ...<Widget>[
+          const SizedBox(height: 10),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                for (int s = 1; s <= total; s += kRangeSize)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: InkWell(
+                      onTap: () => setState(() => _rangeStart = s),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: s == _rangeStart ? accent : card,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '${s.toString().padLeft(3, '0')}-'
+                          '${(s + kRangeSize - 1).clamp(1, total).toString().padLeft(3, '0')}',
+                          style: TextStyle(
+                            color: s == _rangeStart
+                                ? Colors.white
+                                : primaryText,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 5,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+            childAspectRatio: 1.6,
+          ),
+          itemCount: end - _rangeStart + 1,
+          itemBuilder: (BuildContext context, int i) {
+            final int ep = _rangeStart + i;
+            final bool selected = ep == _episode;
+            return InkWell(
+              onTap: () => unawaited(_openSheet(ep)),
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: selected ? accent : card,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Center(
+                  child: Text(
+                    'EP $ep',
+                    style: TextStyle(
+                      color: selected ? Colors.white : primaryText,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// The torrent-links popup (0.2.38): searches on open, honest
+/// loading/empty states, rows with seeders; choosing Play or
+/// Download closes the popup first, then Detail's connecting
+/// dialog takes over.
+class _TorrentSheet extends StatefulWidget {
+  const _TorrentSheet({
+    required this.anime,
+    required this.episode,
+    required this.titles,
+    required this.search,
+    required this.torrents,
+    required this.onPlayTorrent,
+    this.onDownloadTorrent,
+  });
+
+  final Anime anime;
+
+  /// Null for movies.
+  final int? episode;
+  final List<String> titles;
+  final TorrentSearchService search;
+  final TorrentService torrents;
+  final Future<void> Function(TorrentResult result, int? episode) onPlayTorrent;
+  final Future<void> Function(TorrentResult result, int? episode)?
+  onDownloadTorrent;
+
+  @override
+  State<_TorrentSheet> createState() => _TorrentSheetState();
+}
+
+class _TorrentSheetState extends State<_TorrentSheet> {
+  List<TorrentResult> _results = <TorrentResult>[];
+  List<String> _errors = <String>[];
+  bool _loading = true;
+  bool _showDead = false;
+  bool _showAll = false;
+  Map<String, TorrentPartial> _partials = <String, TorrentPartial>{};
+  int _searchGen = 0;
+
+  bool get _isMovie => widget.episode == null;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_search());
+  }
+
   Future<void> _search() async {
     final int gen = ++_searchGen;
     setState(() {
@@ -106,14 +408,14 @@ class _TorrentSectionState extends State<TorrentSection> {
     final TorrentSearchOutcome outcome;
     if (_isMovie) {
       outcome = await widget.search.searchMovie(
-        titles: _titles,
+        titles: widget.titles,
         year: widget.anime.year > 0 ? widget.anime.year : null,
         includeDead: _showDead,
       );
     } else {
       outcome = await widget.search.searchEpisode(
-        titles: _titles,
-        episode: _episode,
+        titles: widget.titles,
+        episode: widget.episode!,
         season: widget.anime.seasonNumber,
         includeDead: _showDead,
       );
@@ -134,11 +436,18 @@ class _TorrentSectionState extends State<TorrentSection> {
     });
   }
 
-  void _changeEpisode(int delta) {
-    final int next = (_episode + delta).clamp(1, widget.anime.episodeCount);
-    if (next == _episode) return;
-    setState(() => _episode = next);
-    unawaited(_search());
+  List<TorrentResult> get _visibleResults {
+    if (_showAll || _results.length <= 8) return _results;
+    return _results.sublist(0, 8);
+  }
+
+  void _choose(TorrentResult result, {required bool download}) {
+    Navigator.of(context).pop();
+    if (download) {
+      unawaited(widget.onDownloadTorrent!(result, widget.episode));
+    } else {
+      unawaited(widget.onPlayTorrent(result, widget.episode));
+    }
   }
 
   @override
@@ -151,232 +460,216 @@ class _TorrentSectionState extends State<TorrentSection> {
     final Color secondaryText = isDark
         ? AppTheme.textSecondaryDark
         : AppTheme.textSecondaryLight;
-    final Color card = isDark ? AppTheme.cardDark : AppTheme.cardLight;
+    final Color rowCard = isDark ? AppTheme.cardDark2 : AppTheme.bgLight;
+    final String title = _isMovie
+        ? 'Torrent links'
+        : 'EP ${widget.episode} · Torrent links';
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.8,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(
-                'TORRENTS',
-                style: TextStyle(
-                  color: secondaryText,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: secondaryText.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
-              const Spacer(),
-              if (!_isMovie) ...<Widget>[
-                InkWell(
-                  onTap: _episode > 1 ? () => _changeEpisode(-1) : null,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Icon(
-                      Icons.chevron_left_rounded,
-                      size: 20,
-                      color: _episode > 1 ? primaryText : secondaryText,
-                    ),
-                  ),
-                ),
-                Text(
-                  'EP $_episode',
-                  style: TextStyle(
-                    color: primaryText,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                InkWell(
-                  onTap: _episode < widget.anime.episodeCount
-                      ? () => _changeEpisode(1)
-                      : null,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 20,
-                      color: _episode < widget.anime.episodeCount
-                          ? primaryText
-                          : secondaryText,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 8),
-          // Active session (any episode): progress + pause/resume +
-          // remove, so a download started from here stays visible
-          // while it runs.
-          ValueListenableBuilder<TorrentSession?>(
-            valueListenable: widget.torrents.activeSession,
-            builder:
-                (BuildContext context, TorrentSession? session, Widget? _) {
-                  if (session == null) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _ActiveSessionCard(
-                      session: session,
-                      cardColor: card,
-                      primaryText: primaryText,
-                      secondaryText: secondaryText,
-                      accent: accent,
-                      onPause: () => widget.torrents.pauseSession(),
-                      onResume: () => widget.torrents.resumeSession(),
-                      onRemove: () =>
-                          widget.torrents.stopSession(deleteFiles: true),
-                    ),
-                  );
-                },
-          ),
-          if (_loading)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Row(
+              const SizedBox(height: 14),
+              Row(
                 children: <Widget>[
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: accent,
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        color: primaryText,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: Text(
-                      'Searching Nyaa + AnimeTosho…',
-                      style: TextStyle(color: secondaryText, fontSize: 13),
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  IconButton(
+                    icon: Icon(Icons.close_rounded, color: secondaryText),
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(context).pop(),
                   ),
                 ],
               ),
-            )
-          else if (_results.isEmpty)
-            _EmptyState(
-              errors: _errors,
-              isMovie: _isMovie,
-              episode: _episode,
-              onRetry: _search,
-            )
-          else ...<Widget>[
-            ..._visibleResults.map(
-              (TorrentResult r) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: _TorrentRow(
-                  result: r,
-                  partial: _partials[r.infoHash],
-                  isActive:
-                      widget.torrents.activeSession.value?.result.infoHash ==
-                      r.infoHash,
-                  isDownloading:
-                      widget.torrents.activeSession.value?.result.infoHash ==
-                          r.infoHash &&
-                      (widget.torrents.activeSession.value?.isDownload ??
-                          false),
-                  cardColor: card,
-                  primaryText: primaryText,
-                  secondaryText: secondaryText,
-                  accent: accent,
-                  onTap: () =>
-                      widget.onPlayTorrent(r, _isMovie ? null : _episode),
-                  onDownload: widget.onDownloadTorrent == null
-                      ? null
-                      : () => widget.onDownloadTorrent!(
-                          r,
-                          _isMovie ? null : _episode,
-                        ),
-                ),
-              ),
-            ),
-            if (_results.length > 8)
-              Center(
-                child: TextButton(
-                  onPressed: () => setState(() => _showAll = !_showAll),
-                  child: Text(
-                    _showAll
-                        ? 'Show less'
-                        : 'Show all ${_results.length} torrents',
-                  ),
-                ),
-              ),
-          ],
-          // Dead-torrent toggle + source note.
-          Row(
-            children: <Widget>[
+              const SizedBox(height: 8),
               Flexible(
-                child: InkWell(
-                  onTap: () {
-                    setState(() => _showDead = !_showDead);
-                    unawaited(_search());
-                  },
-                  borderRadius: BorderRadius.circular(6),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(
-                          _showDead
-                              ? Icons.check_box_rounded
-                              : Icons.check_box_outline_blank_rounded,
-                          size: 18,
-                          color: secondaryText,
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            'Show dead torrents (0 seeders)',
-                            style: TextStyle(
-                              color: secondaryText,
-                              fontSize: 12,
+                child: _loading
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: accent,
+                              ),
                             ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                            const SizedBox(width: 12),
+                            Flexible(
+                              child: Text(
+                                _isMovie
+                                    ? 'Searching Nyaa + AnimeTosho…'
+                                    : 'EP ${widget.episode} ke torrents '
+                                          'dhoondh rahe hain…',
+                                style: TextStyle(
+                                  color: secondaryText,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      )
+                    : _results.isEmpty
+                    ? _SheetEmpty(
+                        errors: _errors,
+                        episode: widget.episode,
+                        onRetry: _search,
+                        onClose: () => Navigator.of(context).pop(),
+                      )
+                    : ListView(
+                        shrinkWrap: true,
+                        children: <Widget>[
+                          ..._visibleResults.map(
+                            (TorrentResult r) => Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: _TorrentRow(
+                                result: r,
+                                partial: _partials[r.infoHash],
+                                isActive:
+                                    widget
+                                        .torrents
+                                        .activeSession
+                                        .value
+                                        ?.result
+                                        .infoHash ==
+                                    r.infoHash,
+                                isDownloading:
+                                    widget
+                                            .torrents
+                                            .activeSession
+                                            .value
+                                            ?.result
+                                            .infoHash ==
+                                        r.infoHash &&
+                                    (widget
+                                            .torrents
+                                            .activeSession
+                                            .value
+                                            ?.isDownload ??
+                                        false),
+                                cardColor: rowCard,
+                                primaryText: primaryText,
+                                secondaryText: secondaryText,
+                                accent: accent,
+                                onTap: () => _choose(r, download: false),
+                                onDownload: widget.onDownloadTorrent == null
+                                    ? null
+                                    : () => _choose(r, download: true),
+                              ),
+                            ),
+                          ),
+                          if (_results.length > 8)
+                            Center(
+                              child: TextButton(
+                                onPressed: () =>
+                                    setState(() => _showAll = !_showAll),
+                                child: Text(
+                                  _showAll
+                                      ? 'Show less'
+                                      : 'Show all ${_results.length} torrents',
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Flexible(
+                    child: InkWell(
+                      onTap: () {
+                        setState(() => _showDead = !_showDead);
+                        unawaited(_search());
+                      },
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              _showDead
+                                  ? Icons.check_box_rounded
+                                  : Icons.check_box_outline_blank_rounded,
+                              size: 18,
+                              color: secondaryText,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Show dead torrents (0 seeders)',
+                                style: TextStyle(
+                                  color: secondaryText,
+                                  fontSize: 12,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                'P2P · no debrid',
-                style: TextStyle(color: secondaryText, fontSize: 11),
+                  const SizedBox(width: 12),
+                  Text(
+                    'P2P · no debrid',
+                    style: TextStyle(color: secondaryText, fontSize: 11),
+                  ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
-
-  List<TorrentResult> get _visibleResults {
-    if (_showAll || _results.length <= 8) return _results;
-    return _results.sublist(0, 8);
-  }
 }
 
-/// Honest empty state: no matches, or both sources down.
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({
+/// Honest popup empty state: no matches for this episode/movie,
+/// or both sources down. Retry + Close, never a fake stream.
+class _SheetEmpty extends StatelessWidget {
+  const _SheetEmpty({
     required this.errors,
-    required this.isMovie,
     required this.episode,
     required this.onRetry,
+    required this.onClose,
   });
 
   final List<String> errors;
-  final bool isMovie;
-  final int episode;
+
+  /// Null for movies.
+  final int? episode;
   final VoidCallback onRetry;
+  final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
@@ -384,16 +677,19 @@ class _EmptyState extends StatelessWidget {
     final Color secondaryText = isDark
         ? AppTheme.textSecondaryDark
         : AppTheme.textSecondaryLight;
-    final String target = isMovie ? 'this movie' : 'episode $episode';
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Text(
             errors.length >= 2
-                ? 'Couldn\'t reach Nyaa or AnimeTosho — check your connection and retry.'
-                : 'No torrents found for $target.',
+                ? 'Couldn\'t reach Nyaa or AnimeTosho — check your '
+                      'connection and retry.'
+                : episode == null
+                ? 'Is movie ke liye torrent nahi mila.'
+                : 'EP $episode ke liye torrent nahi mila.',
             style: TextStyle(color: secondaryText, fontSize: 13),
           ),
           if (errors.isNotEmpty) ...<Widget>[
@@ -403,8 +699,14 @@ class _EmptyState extends StatelessWidget {
               style: TextStyle(color: secondaryText, fontSize: 11),
             ),
           ],
-          const SizedBox(height: 8),
-          OutlinedButton(onPressed: onRetry, child: const Text('Retry')),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              OutlinedButton(onPressed: onRetry, child: const Text('Retry')),
+              const SizedBox(width: 10),
+              TextButton(onPressed: onClose, child: const Text('Close')),
+            ],
+          ),
         ],
       ),
     );

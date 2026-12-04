@@ -1409,10 +1409,19 @@ class _DetailScreenState extends State<DetailScreen> {
                 TorrentSection(
                   key: ValueKey<String>('torrents-${_anime.id}'),
                   anime: _anime,
+                  // 0.2.38: default box = next unwatched episode
+                  // (progress + 1, clamped), else EP 1.
                   initialEpisode:
-                      _store.progressEpisodeFor(_anime) ??
-                      _anime.currentEpisode ??
-                      1,
+                      ((_store.progressEpisodeFor(_anime) ??
+                                  _anime.currentEpisode ??
+                                  0) +
+                              1)
+                          .clamp(
+                            1,
+                            _anime.episodeCount < 1
+                                ? 1
+                                : _anime.episodeCount,
+                          ),
                   search: _services.torrentSearch,
                   torrents: _services.torrents,
                   onPlayTorrent: _playTorrent,

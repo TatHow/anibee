@@ -115,8 +115,15 @@ void main() {
       (WidgetTester tester) async {
     await pumpSection(tester, search: searchWith(episodeXml));
 
-    expect(find.text('TORRENTS'), findsOneWidget);
+    // Episode boxes (0.2.38): EP 1..EP n grid on the tab; torrent
+    // rows live in the popup, not below the boxes.
+    expect(find.text('EPISODES'), findsOneWidget);
+    expect(find.text('EP 1'), findsOneWidget);
     expect(find.text('EP 7'), findsOneWidget);
+    expect(find.text('[Erai-raws] Frieren - 07 [2160p]'), findsNothing);
+    await tester.tap(find.text('EP 7'));
+    await tester.pumpAndSettle();
+    expect(find.text('EP 7 · Torrent links'), findsOneWidget);
     // 4K first (12 seeders) above 1080p (42 seeders).
     expect(find.text('4K'), findsOneWidget);
     expect(find.text('1080p'), findsOneWidget);
@@ -139,8 +146,12 @@ void main() {
       tapped: tapped,
     );
 
+    await tester.tap(find.text('EP 7'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('[Erai-raws] Frieren - 07 [2160p]'));
-    await tester.pump();
+    await tester.pumpAndSettle();
+    // Choosing closes the popup.
+    expect(find.text('EP 7 · Torrent links'), findsNothing);
     expect(tapped.length, 1);
     expect(tapped.first.qualityBadge, '4K');
     expect(tapped.first.seeders, 12);
@@ -148,6 +159,8 @@ void main() {
 
   testWidgets('dead toggle reveals 0-seeder results', (WidgetTester tester) async {
     await pumpSection(tester, search: searchWith(episodeXml));
+    await tester.tap(find.text('EP 7'));
+    await tester.pumpAndSettle();
 
     expect(find.text('720p'), findsNothing);
     await tester.tap(find.text('Show dead torrents (0 seeders)'));
@@ -156,16 +169,17 @@ void main() {
     expect(find.text('Nyaa · 0 seeders · 800 MiB'), findsOneWidget);
   });
 
-  testWidgets('episode stepper re-searches for the new episode',
+  testWidgets('tapping EP 8 box opens popup with honest empty state',
       (WidgetTester tester) async {
     await pumpSection(tester, search: searchWith(episodeXml));
 
-    expect(find.text('EP 7'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.tap(find.text('EP 8'));
     await tester.pumpAndSettle();
-    expect(find.text('EP 8'), findsOneWidget);
+    expect(find.text('EP 8 · Torrent links'), findsOneWidget);
     // EP 8 has no releases in the canned feed.
-    expect(find.text('No torrents found for episode 8.'), findsOneWidget);
+    expect(find.text('EP 8 ke liye torrent nahi mila.'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Close'), findsOneWidget);
   });
 
   testWidgets('no results shows an honest message + retry',
@@ -176,6 +190,8 @@ void main() {
       }),
     );
     await pumpSection(tester, search: search);
+    await tester.tap(find.text('EP 7'));
+    await tester.pumpAndSettle();
 
     // Both sources failed — the honest both-down message, not a
     // fake "no torrents" line, plus the per-source reasons.
@@ -190,7 +206,7 @@ void main() {
     expect(find.textContaining('AnimeTosho: HTTP 404'), findsOneWidget);
   });
 
-  testWidgets('movie anime searches by title with no stepper',
+  testWidgets('movie anime searches by title with no episode boxes',
       (WidgetTester tester) async {
     const Anime movie = Anime(
       id: 'your-name',
@@ -231,7 +247,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('TORRENTS'), findsOneWidget);
+    expect(find.text('EPISODES'), findsNothing);
     expect(find.textContaining('EP '), findsNothing);
+    await tester.tap(find.text('Find torrent links'));
+    await tester.pumpAndSettle();
+    expect(find.text('Torrent links'), findsOneWidget);
     expect(find.text('4K'), findsOneWidget);
     expect(find.text('Nyaa · 120 seeders · 15.2 GiB'), findsOneWidget);
   });

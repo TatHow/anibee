@@ -160,6 +160,18 @@ class NATPMPClient {
               }
             }
           }
+        }, onError: (Object e) {
+          // AniBee patch (vendored 0.6.0): failed UDP sends surface
+          // as stream errors, not send() throws — without onError
+          // they become uncaught zone errors that kill torrent
+          // start (0.2.37 phone crash). NAT-PMP is a nicety;
+          // failure only ever means "not supported".
+          _log.warning('NAT-PMP gateway test socket error', e);
+          timeoutTimer?.cancel();
+          subscription?.cancel();
+          if (!completer.isCompleted) {
+            completer.complete(false);
+          }
         });
 
         timeoutTimer = Timer(testTimeout, () {
@@ -264,6 +276,15 @@ class NATPMPClient {
               }
             }
           }
+        }, onError: (Object e) {
+          // AniBee patch: see _testGateway — socket stream errors
+          // must never escape as uncaught zone errors.
+          _log.warning('NAT-PMP port mapping socket error', e);
+          timeoutTimer?.cancel();
+          subscription?.cancel();
+          if (!completer.isCompleted) {
+            completer.complete(false);
+          }
         });
 
         timeoutTimer = Timer(timeout, () {
@@ -356,6 +377,15 @@ class NATPMPClient {
                 completer.complete(null);
               }
             }
+          }
+        }, onError: (Object e) {
+          // AniBee patch: see _testGateway — socket stream errors
+          // must never escape as uncaught zone errors.
+          _log.warning('NAT-PMP external IP socket error', e);
+          timeoutTimer?.cancel();
+          subscription?.cancel();
+          if (!completer.isCompleted) {
+            completer.complete(null);
           }
         });
 

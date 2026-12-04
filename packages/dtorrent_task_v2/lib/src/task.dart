@@ -1397,7 +1397,14 @@ class _TorrentTask
     final serverSocket = _serverSocket;
     _serverPort = serverSocket?.port;
     await _init(_metaInfo, _savePath);
-    _serverSocketListener = _serverSocket?.listen(_hookInPeer);
+    // AniBee patch: socket stream errors without onError become
+    // uncaught zone errors — a listening-socket hiccup must never
+    // kill the task.
+    _serverSocketListener = _serverSocket?.listen(
+      _hookInPeer,
+      onError: (Object e) =>
+          _log.warning('Incoming peer socket error', e),
+    );
 
     // Try to forward port automatically (non-blocking)
     _forwardPortIfAvailable();
@@ -1457,17 +1464,15 @@ class _TorrentTask
       ..on<PieceRejected>((event) => null);
     lsdListener?.on<LSDNewPeer>(_processLSDPeerEvent);
     _lsd?.port = _serverPort;
-    // AniBee patch (vendored 0.6.0): LSD must NEVER block or fail
-    // peer discovery. It is LAN multicast only; on iOS without the
-    // multicast entitlement it cannot work, and stock code awaited
-    // it (with an infinite send retry) before DHT + tracker
-    // announce — one LSD failure meant zero peers forever. Bound
-    // it with a timeout and swallow every error.
-    try {
-      await _lsd?.start().timeout(const Duration(seconds: 3));
-    } catch (e) {
-      _log.warning('LSD unavailable, continuing without it: $e');
-    }
+    // AniBee patch (vendored 0.6.0): LSD is DISABLED — never
+    // started. It is LAN multicast only (239.192.152.143:6771),
+    // useless for internet swarms, and cannot work on iOS without
+    // the multicast entitlement a sideloaded app does not have.
+    // 0.2.37 bounded it with a timeout + try/catch, but a LAN-only
+    // feature that can only fail on the target platform should not
+    // run at all. Peer discovery is HTTP/UDP trackers + DHT.
+    // (_lsd stays constructed so stop()/close() paths are
+    // unchanged; its listener simply never fires.)
     _dhtListener = _dht?.createListener();
     _dhtListener
       ?..on<StandaloneDHTNewPeerEvent>(_processDHTPeer)

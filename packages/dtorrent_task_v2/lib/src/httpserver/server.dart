@@ -234,7 +234,13 @@ class StreamingServer {
 
   Future<StreamingServerStarted> start() async {
     _server = await HttpServer.bind(address, port);
-    _streamSubscription = _server?.listen(requestProcessor);
+    // AniBee patch: stream errors without onError become uncaught
+    // zone errors; a server hiccup must never kill the task.
+    _streamSubscription = _server?.listen(
+      requestProcessor,
+      onError: (Object e) =>
+          _log.warning('Streaming server error', e),
+    );
     running = true;
     return StreamingServerStarted(port: port, internetAddress: address);
   }

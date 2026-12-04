@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:html/dom.dart';
@@ -239,7 +240,9 @@ class TorrentSearchService {
       }
       return parseNyaaRss(utf8.decode(resp.bodyBytes));
     } catch (e) {
-      errors.add('Nyaa: no response ($e)');
+      // Plain language for the UI; raw error to logs only.
+      developer.log('Nyaa search failed: $e', name: 'torrent_search');
+      errors.add('Nyaa: no response');
       return <TorrentResult>[];
     }
   }
@@ -301,7 +304,9 @@ class TorrentSearchService {
       }
       return parseAnimeToshoHtml(utf8.decode(resp.bodyBytes));
     } catch (e) {
-      errors.add('AnimeTosho: no response ($e)');
+      // Plain language for the UI; raw error to logs only.
+      developer.log('AnimeTosho search failed: $e', name: 'torrent_search');
+      errors.add('AnimeTosho: no response');
       return <TorrentResult>[];
     }
   }

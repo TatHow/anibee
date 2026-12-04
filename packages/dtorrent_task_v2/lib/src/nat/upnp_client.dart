@@ -82,6 +82,24 @@ class UPnPClient {
               }
             }
           }
+        }, onError: (Object e) {
+          // AniBee patch (vendored 0.6.0): a failed SSDP multicast
+          // send (EHOSTUNREACH on iOS without the multicast
+          // entitlement) is delivered as a stream error, NOT thrown
+          // by send() — send() returns 0 and Dart schedules the
+          // SocketException into this stream. Without onError it
+          // became an uncaught zone error that killed torrent
+          // start on the phone (0.2.37: "Torrent engine crashed
+          // while starting (SocketException: Send failed ... No
+          // route to host, errno = 65), address = 0.0.0.0,
+          // port = 0"). Port forwarding is a nicety; discovery
+          // failure must only ever mean "no gateway".
+          _log.warning('UPnP discovery socket error', e);
+          timeoutTimer?.cancel();
+          subscription?.cancel();
+          if (!completer.isCompleted) {
+            completer.complete(null);
+          }
         });
 
         timeoutTimer = Timer(timeout, () {

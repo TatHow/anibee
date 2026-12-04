@@ -209,6 +209,42 @@ void main() {
     });
   });
 
+  group('start error handling (0.2.38)', () {
+    test('socket errors during start are non-fatal', () {
+      // The exact phone crash: UPnP SSDP multicast send failing
+      // with EHOSTUNREACH on iOS, delivered as a stream error.
+      const SocketException crash = SocketException(
+        'Send failed',
+        osError: OSError('No route to host', 65),
+        address: null,
+        port: 0,
+      );
+      expect(TorrentService.isNonFatalStartError(crash), isTrue);
+      expect(
+        TorrentService.isNonFatalStartError(StateError('boom')),
+        isFalse,
+      );
+      expect(
+        TorrentService.isNonFatalStartError(TimeoutException('slow')),
+        isFalse,
+      );
+    });
+
+    test('start failure message is plain language, never raw', () {
+      const SocketException crash = SocketException(
+        'Send failed',
+        osError: OSError('No route to host', 65),
+        port: 0,
+      );
+      final String message = TorrentService.startFailureMessage(crash);
+      expect(message, isNot(contains('SocketException')));
+      expect(message, isNot(contains('errno')));
+      expect(message, isNot(contains('0.0.0.0')));
+      expect(message, isNot(contains('65')));
+      expect(message.length, lessThan(120));
+    });
+  });
+
   group('live engine (no peers)', () {
     test('a real task starts and stops without crashing', () async {
       // Tiny single-file torrent, no trackers, no peers: start()
@@ -246,17 +282,16 @@ void main() {
           zoneError ??= error;
         },
       );
-      // start() returned and the task is alive: the guard caught
-      // whatever the engine threw into the zone instead of
-      // crashing. On THIS VM the engine's UDP send is blocked by
-      // the sandbox (SocketException "Operation not permitted"),
-      // so a zone error here is environmental, not a crash —
-      // the task still started and stops cleanly below. On the
-      // phone (UDP allowed) there is no such error. Real peer
-      // discovery is therefore NOT proven by this test.
-      if (zoneError != null) {
-        expect(zoneError, isA<SocketException>());
-      }
+      // 0.2.38: engine start must produce NO zone errors at all.
+      // Discovery-socket failures (UPnP/NAT-PMP multicast/UDP on
+      // iOS, blocked UDP on this VM) are guarded inside the
+      // vendored engine — onError on every socket listen, LSD
+      // disabled — so nothing may escape into the zone. Before
+      // the fix this VM run DID produce a zone SocketException
+      // (and the phone died on it: "Torrent engine crashed while
+      // starting"). Real peer discovery is still NOT proven here
+      // (UDP blocked on the VM); the phone test proves peers.
+      expect(zoneError, isNull);
       expect(task.connectedPeersNumber, 0);
       await task.stop().timeout(const Duration(seconds: 10));
     }, timeout: const Timeout(Duration(seconds: 60)));

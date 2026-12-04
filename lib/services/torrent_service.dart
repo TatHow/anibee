@@ -837,7 +837,10 @@ class TorrentService {
     try {
       downloader = MetadataDownloader.fromMagnet(magnet);
     } catch (e) {
-      throw TorrentException('Bad magnet link ($e).');
+      debugPrint('Bad magnet link: $e');
+      throw const TorrentException(
+        'This magnet link is not valid — try another release.',
+      );
     }
     final Completer<TorrentModel> done = Completer<TorrentModel>();
     final listener = downloader.createListener();
@@ -850,8 +853,11 @@ class TorrentService {
         });
         done.complete(model);
       } catch (e) {
+        debugPrint('Could not read torrent metadata: $e');
         done.completeError(
-          TorrentException('Could not read this torrent ($e).'),
+          const TorrentException(
+            'Could not read this torrent — try another release.',
+          ),
         );
       }
     });
@@ -881,6 +887,21 @@ class TorrentService {
   /// extension; when the torrent has no video extension at all, the
   /// largest file overall. Pure — unit-tested via [pickVideoFile].
   static int pickVideoFile(TorrentModel model) => _pickVideoFile(model);
+
+  /// Whether an async engine error during start is non-fatal.
+  /// Socket failures from discovery sockets (UPnP/NAT-PMP/DHT/
+  /// trackers) must never kill the session — HTTP trackers alone
+  /// can still find peers (0.2.38 phone crash). Pure — unit-tested.
+  @visibleForTesting
+  static bool isNonFatalStartError(Object error) => error is SocketException;
+
+  /// Plain-language start failure for the UI. Raw exception text
+  /// (SocketException, errno, addresses) goes to logs only, never
+  /// to the user. Pure — unit-tested.
+  @visibleForTesting
+  static String startFailureMessage(Object error) =>
+      'Torrent could not start — peers se connect nahi ho paya. '
+      'Dobara try karo, ya dusri release chuno.';
 
   static int _pickVideoFile(TorrentModel model) {
     int best = -1;
@@ -922,9 +943,17 @@ class TorrentService {
     );
   }
 
-  /// Create + start a task on [dir]. The UPnP crash / LSD hang can
-  /// kill or hang `start()` — it runs inside `runZonedGuarded` with
-  /// a timeout, and any zone error is rethrown as a TorrentException.
+  /// Create + start a task on [dir]. Engine start runs inside
+  /// `runZonedGuarded` with a timeout so a hang or stray async
+  /// error cannot wedge the session. Socket errors from the
+  /// engine's discovery sockets (UPnP/NAT-PMP/DHT/trackers) are
+  /// NON-FATAL — logged only, start continues and HTTP trackers
+  /// still get their chance (0.2.38: an UPnP SSDP multicast
+  /// failure on iOS surfaced as "Torrent engine crashed while
+  /// starting (SocketException...)" and killed the session
+  /// before any tracker announce). Any other zone error, and any
+  /// start failure, surfaces as a plain-language [TorrentException]
+  /// — raw exception text never reaches the user.
   Future<void> _startTask(
     TorrentModel model,
     Directory dir,
@@ -949,6 +978,10 @@ class TorrentService {
           await task.start().timeout(_startTimeout);
         },
         (Object error, StackTrace stack) {
+          if (isNonFatalStartError(error)) {
+            debugPrint('Torrent engine socket error (ignored): $error');
+            return;
+          }
           zoneError ??= error;
         },
       );
@@ -963,15 +996,15 @@ class TorrentService {
       try {
         await task.stop();
       } catch (_) {}
-      throw TorrentException('Torrent engine failed to start ($e).');
+      debugPrint('Torrent engine failed to start: $e');
+      throw TorrentException(startFailureMessage(e));
     }
     if (zoneError != null) {
       try {
         await task.stop();
       } catch (_) {}
-      throw TorrentException(
-        'Torrent engine crashed while starting ($zoneError).',
-      );
+      debugPrint('Torrent engine crashed while starting: $zoneError');
+      throw TorrentException(startFailureMessage(zoneError!));
     }
     // Cancelled mid-start (generation moved): stop this task
     // instead of letting it become the live one.

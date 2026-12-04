@@ -407,6 +407,17 @@ class ScrapeClient {
           completer.complete(connectionId);
         }
       }
+    }, onError: (Object e) {
+      // AniBee patch (vendored 0.6.0): failed UDP sends surface as
+      // stream errors, not send() throws — without onError they
+      // become uncaught zone errors. Scrape failure only ever
+      // means "no stats".
+      _log.warning('UDP scrape connect socket error', e);
+      timeoutTimer?.cancel();
+      subscription?.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
     });
 
     timeoutTimer = Timer(udpTimeout, () {
@@ -491,6 +502,15 @@ class ScrapeClient {
 
           completer.complete(stats);
         }
+      }
+    }, onError: (Object e) {
+      // AniBee patch: see _udpConnect — socket stream errors must
+      // never escape as uncaught zone errors.
+      _log.warning('UDP scrape socket error', e);
+      timeoutTimer?.cancel();
+      subscription?.cancel();
+      if (!completer.isCompleted) {
+        completer.complete({});
       }
     });
 

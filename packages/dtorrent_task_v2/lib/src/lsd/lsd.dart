@@ -109,7 +109,17 @@ class LSD with EventsEmittable<LSDEvent> {
       [Completer<void>? completer, int attempt = 0]) {
     if (_socket == null) return Future<void>.value();
     completer ??= Completer<void>();
-    var success = _socket?.send(message.codeUnits, lsdHost, lsdPort);
+    int? success;
+    try {
+      success = _socket?.send(message.codeUnits, lsdHost, lsdPort);
+    } catch (e) {
+      // AniBee patch: never let a send failure escape — this runs
+      // inside Timer.run on retries, where a throw would become an
+      // uncaught zone error, and the completer must always finish.
+      _log.warning('LSD send failed, giving up: $e');
+      if (!completer.isCompleted) completer.complete();
+      return completer.future;
+    }
     if (success != null && !(success > 0)) {
       if (attempt >= 5) {
         completer.complete();

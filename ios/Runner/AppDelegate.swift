@@ -39,11 +39,14 @@ import UIKit
         }
         // EngineStart may block briefly while the Go engine and its
         // loopback HTTP server come up; keep it off the main thread.
-        // gomobile emits plain C functions, so the Go error comes back
-        // through a trailing NSErrorPointer, not Swift throws.
+        // gomobile emits plain C functions: the (int64, error) Go
+        // return comes back through out-pointers (port, then
+        // NSErrorPointer), not Swift throws. Signature verified
+        // against CI's generated header (0.2.39 first bind).
         DispatchQueue.global(qos: .userInitiated).async {
           var error: NSError?
-          let port = EngineStart(dataDir, &error)
+          var port: Int64 = 0
+          EngineStart(dataDir, &port, &error)
           DispatchQueue.main.async {
             if let error = error {
               result(

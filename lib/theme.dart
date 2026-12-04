@@ -26,7 +26,7 @@ class AppTheme {
   /// orange), white on dark accents. White accent made PLAY/tab/
   /// SUB labels invisible white-on-white (user screenshot).
   static Color onAccent(Color accent) =>
-      accent.computeLuminance() > 0.5 ? textPrimaryLight : Colors.white;
+      accent.computeLuminance() > 0.35 ? textPrimaryLight : Colors.white;
 
   static ThemeData dark(Color accent) {
     return ThemeData(

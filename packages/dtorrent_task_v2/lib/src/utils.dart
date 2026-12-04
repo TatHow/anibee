@@ -1,12 +1,15 @@
-import 'dart:convert';
 
 import 'package:dtorrent_task_v2/dtorrent_task_v2.dart';
 
 String generatePeerId([String prefix = idPrefix]) {
-  var r = randomBytes(9);
-  var base64Str = base64Encode(r);
-  var id = prefix + base64Str;
-  return id;
+  // 0.2.38: alphanumeric only. The old base64 suffix could contain
+  // '+' '/' '=' — '+' decodes as a space in the announce query
+  // (peer_id is sent unencoded), mangling the id trackers store.
+  const String chars =
+      'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  final List<int> r = randomBytes(12);
+  final String suffix = r.map((int b) => chars[b % chars.length]).join();
+  return prefix + suffix;
 }
 
 List<int>? hexString2Buffer(String hexStr) {

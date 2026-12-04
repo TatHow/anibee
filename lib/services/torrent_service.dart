@@ -388,8 +388,8 @@ class TorrentService {
         await stopSession();
         throw TorrentException(
           'No peers found — trackers/DHT gave nobody in 60s. '
-          'Your network may block torrent traffic; try another '
-          'release or Wi-Fi.${p.trackerSummary}',
+          'Dobara try karo, ya dusri release chuno.'
+          '${p.trackerSummary}',
         );
       }
       onStatus?.call(
@@ -503,8 +503,8 @@ class TorrentService {
       if (p.peersFound == 0 && elapsed > _zeroPeerTimeout) {
         final String reason =
             'No peers found — trackers/DHT gave nobody in 60s. '
-            'Your network may block torrent traffic; try another '
-            'release or Wi-Fi.${p.trackerSummary}';
+            'Dobara try karo, ya dusri release chuno.'
+            '${p.trackerSummary}';
         await _failDownload(session, reason);
         throw TorrentException(reason);
       }
@@ -1203,7 +1203,7 @@ class TorrentService {
     if (!zeroPeers && !stalled) return;
     final String reason = zeroPeers
         ? 'No peers found — trackers/DHT gave nobody in 60s. '
-              'Network may block torrent traffic.'
+              'Dobara try karo, ya dusri release chuno.'
         : 'Found ${progress.peersFound} peers but none connected '
               'in 90s. Try another release.';
     unawaited(_failDownload(session, reason));

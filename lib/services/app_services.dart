@@ -13,6 +13,8 @@ import 'kitsu_episodes.dart';
 import 'miruro_resolver.dart';
 import 'oauth_service.dart';
 import 'provider_config.dart';
+import 'torrent_search.dart';
+import 'torrent_service.dart';
 
 /// All M2 services, created once in main() and passed down through
 /// AppShell so screens never construct their own clients.
@@ -31,9 +33,13 @@ class AppServices {
     required this.airingNotifications,
     this.configService,
     KitsuEpisodes? kitsuEpisodes,
+    TorrentSearchService? torrentSearch,
+    TorrentService? torrents,
   })  : anisuge = anisuge ?? AnisugeResolver(anilist: anilist),
         anikage = anikage ?? AnikageResolver(anilist: anilist),
         kitsuEpisodes = kitsuEpisodes ?? KitsuEpisodes(),
+        torrentSearch = torrentSearch ?? TorrentSearchService(),
+        torrents = torrents ?? TorrentService(),
         animesama = animesama ??
             AnimeSamaResolver(
               anilist: anilist,
@@ -126,6 +132,13 @@ class AppServices {
   /// Real offline downloads (0.2.5): app-lifetime service, never
   /// tied to a screen — leaving Detail can't stall a download.
   final DownloadService downloads;
+
+  /// P2P torrent search (Nyaa + AnimeTosho) + streaming engine
+  /// (0.2.36): app-lifetime like downloads — a torrent keeps
+  /// downloading while the player is open, and pausing/resuming
+  /// survives leaving the Detail screen. No debrid involved.
+  final TorrentSearchService torrentSearch;
+  final TorrentService torrents;
 
   /// Remote config (OAuth client IDs live here in 0.2.3).
   final ProviderConfigService? configService;

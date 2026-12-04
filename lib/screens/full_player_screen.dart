@@ -19,6 +19,7 @@ import '../services/cast_relay.dart';
 import '../services/cast_service.dart';
 import '../services/download_service.dart';
 import '../services/miruro_resolver.dart';
+import '../services/torrent_service.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/episode_card.dart';
@@ -128,6 +129,7 @@ class FullPlayerScreen extends StatefulWidget {
     this.downloads,
     this.castService,
     this.castRelay,
+    this.torrentService,
   });
 
   final TrailerPlayer trailer;
@@ -141,6 +143,13 @@ class FullPlayerScreen extends StatefulWidget {
   /// file is removed. Null in tests — the store record is cleared
   /// directly instead.
   final DownloadService? downloads;
+
+  /// Torrent service (0.2.36): set when the current stream is a
+  /// torrent — the player shows a small download-progress chip
+  /// (%, speed, peers, pause/resume) above the video. Null for
+  /// server/debrid streams. The chip follows the service's active
+  /// session, so in-player episode switches keep it in sync.
+  final TorrentService? torrentService;
 
   /// AniList service (0.2.4): resolves malId for AniSkip when the
   /// anime has an anilistId but no malId (the local catalogue). Null
@@ -3766,6 +3775,99 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                       ),
                     ),
                   ),
+                ),
+              // 0.2.36: torrent download chip — shows while a torrent
+              // session is active (%, speed, peers, pause/resume),
+              // even when the controls are hidden, like the 2x
+              // indicator. Below the top bar so it never overlaps
+              // it; only the pause/resume button takes taps.
+              if (widget.torrentService != null)
+                ValueListenableBuilder<TorrentSession?>(
+                  valueListenable: widget.torrentService!.activeSession,
+                  builder:
+                      (
+                        BuildContext context,
+                        TorrentSession? session,
+                        Widget? _,
+                      ) {
+                        if (session == null) return const SizedBox.shrink();
+                        return Positioned(
+                          top: 92,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                            child: ValueListenableBuilder<TorrentProgress>(
+                              valueListenable: session.progress,
+                              builder:
+                                  (
+                                    BuildContext context,
+                                    TorrentProgress p,
+                                    Widget? _,
+                                  ) {
+                                    if (p.complete) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Container(
+                                      key: const ValueKey(
+                                        'torrent-progress-chip',
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.6,
+                                        ),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          const Icon(
+                                            Icons.download_rounded,
+                                            size: 14,
+                                            color: Colors.white,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            p.paused
+                                                ? 'Paused ${p.percentLabel}'
+                                                : '${p.percentLabel} · ${p.speedLabel} · ${p.peers} peers',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          GestureDetector(
+                                            onTap: () {
+                                              unawaited(
+                                                p.paused
+                                                    ? widget.torrentService!
+                                                          .resumeSession()
+                                                    : widget.torrentService!
+                                                          .pauseSession(),
+                                              );
+                                            },
+                                            child: Icon(
+                                              p.paused
+                                                  ? Icons
+                                                        .play_arrow_rounded
+                                                  : Icons.pause_rounded,
+                                              size: 16,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                            ),
+                          ),
+                        );
+                      },
                 ),
               if (_autoplayVisible)
                 _AutoplayOverlay(

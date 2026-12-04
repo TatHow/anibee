@@ -1134,6 +1134,9 @@ class AniListService {
       nextEpisode: nextEpisode,
       nextEpisodeIn: nextEpisodeIn,
       nextEpisodeAt: nextEpisodeAt,
+      // 0.2.36: torrent movie matching (format + Romaji variant).
+      isMovie: format == 'MOVIE',
+      romajiTitle: title?['romaji'] as String?,
     );
   }
 

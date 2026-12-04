@@ -1,7 +1,7 @@
 name: anibee
 description: "aniBee — personal iOS anime app. Miruro-linked, AniList-powered."
 publish_to: 'none'
-version: 0.2.35+39
+version: 0.2.36+40
 
 environment:
   sdk: ^3.13.5
@@ -89,6 +89,17 @@ dependencies:
   #   user's say-so). The player talks to it only through
   #   lib/services/cast_service.dart (mockable).
   flutter_chrome_cast: 1.2.9
+
+  # 0.2.36: P2P torrent streaming (Nyaa + AnimeTosho, no debrid).
+  # Pure-Dart BitTorrent engine — no native deps, no Podfile /
+  # Xcode changes. See lib/services/torrent_service.dart for the
+  # verified workarounds (never pause()/resume(), poll progress,
+  # runZonedGuarded + timeout around start()).
+  dtorrent_task_v2: ^0.6.0
+
+  # Direct dep (also a dtorrent transitive): torrent_service.dart
+  # decodes magnet metadata with it (BEP 9 info dict).
+  b_encode_decode: ^1.0.5
 
 dev_dependencies:
   flutter_test:

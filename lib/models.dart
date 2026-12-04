@@ -20,6 +20,11 @@ class Anime {
     this.nextEpisodeIn,
     this.nextEpisodeAt,
     this.seasonNumber,
+    // 0.2.36: torrent movie matching needs the AniList format
+    // (MOVIE = title-only search, no episode number) and the Romaji
+    // title variant (e.g. `Kimi no Na wa` beside `Your Name`).
+    this.isMovie = false,
+    this.romajiTitle,
   });
 
   final String id;
@@ -63,6 +68,13 @@ class Anime {
   final String? nextEpisodeIn;
   final String? nextEpisodeAt;
 
+  /// AniList format == MOVIE (0.2.36): torrent search is by title
+  /// only, no episode number.
+  final bool isMovie;
+
+  /// Romaji title from AniList (null when unknown / same as [title]).
+  final String? romajiTitle;
+
   double get progress {
     if (currentEpisode == null || episodeCount == 0) return 0;
     return (currentEpisode! / episodeCount).clamp(0.0, 1.0);
@@ -80,6 +92,8 @@ class Anime {
     String? nextEpisodeAt,
     String? synopsis,
     int? seasonNumber,
+    bool? isMovie,
+    String? romajiTitle,
   }) {
     return Anime(
       id: id,
@@ -100,6 +114,8 @@ class Anime {
       nextEpisodeIn: nextEpisodeIn ?? this.nextEpisodeIn,
       nextEpisodeAt: nextEpisodeAt ?? this.nextEpisodeAt,
       seasonNumber: seasonNumber ?? this.seasonNumber,
+      isMovie: isMovie ?? this.isMovie,
+      romajiTitle: romajiTitle ?? this.romajiTitle,
     );
   }
 
@@ -125,6 +141,8 @@ class Anime {
       'nextEpisode': nextEpisode,
       'nextEpisodeIn': nextEpisodeIn,
       'nextEpisodeAt': nextEpisodeAt,
+      'isMovie': isMovie,
+      'romajiTitle': romajiTitle,
     };
   }
 
@@ -156,6 +174,8 @@ class Anime {
       nextEpisode: (json['nextEpisode'] as num?)?.toInt(),
       nextEpisodeIn: json['nextEpisodeIn'] as String?,
       nextEpisodeAt: json['nextEpisodeAt'] as String?,
+      isMovie: json['isMovie'] as bool? ?? false,
+      romajiTitle: json['romajiTitle'] as String?,
     );
   }
 }

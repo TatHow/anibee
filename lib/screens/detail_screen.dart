@@ -9,6 +9,8 @@ import '../services/anilist_service.dart';
 import '../services/app_services.dart';
 import '../services/kitsu_episodes.dart';
 import '../services/miruro_resolver.dart';
+import '../services/torrent_search.dart';
+import '../services/torrent_service.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/episode_list.dart';
@@ -18,6 +20,7 @@ import '../widgets/premium_picker.dart';
 import '../widgets/reicon_icon.dart';
 import '../widgets/server_sheet.dart';
 import '../widgets/top_notification.dart';
+import '../widgets/torrent_section.dart';
 import 'full_player_screen.dart';
 
 /// Detail screen.
@@ -76,6 +79,13 @@ class _DetailScreenState extends State<DetailScreen> {
   /// Debrid source selected in the server sheet ('torbox' |
   /// 'realdebrid'), or null for a normal Miruro/Anikoto server.
   String? _selectedDebrid;
+
+  /// True while the player is open on a torrent stream (0.2.36):
+  /// in-player episode switches then resolve through torrents,
+  /// not the server chain. Cleared when the user picks another
+  /// server in the player (which stops the torrent session) or
+  /// when the player closes.
+  bool _torrentMode = false;
 
   SettingsStore get _store => widget.store;
   AppServices get _services => widget.services;
@@ -475,15 +485,216 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   /// The player picked another server: remember the choice (Detail's
-  /// resolver reads these fields on the next resolve).
+  /// resolver reads these fields on the next resolve). Leaving
+  /// torrent mode stops the torrent session — the new server owns
+  /// playback from here.
   Future<void> _onPlayerServerChanged(
     String server,
     String subDub,
     String? debrid,
   ) async {
+    if (_torrentMode) {
+      _torrentMode = false;
+      await _services.torrents.stopSession();
+    }
     await _store.setPreferredServer(server);
     _subDub = subDub;
     _selectedDebrid = debrid;
+  }
+
+  // ------------------------------------------------------- torrents (0.2.36)
+
+  List<String> get _torrentTitles {
+    final List<String> titles = <String>[_anime.title];
+    final String? romaji = _anime.romajiTitle;
+    if (romaji != null && romaji.isNotEmpty && romaji != _anime.title) {
+      titles.add(romaji);
+    }
+    return titles;
+  }
+
+  /// Start streaming a torrent result in the full player. A
+  /// fully-downloaded torrent plays its local file offline; otherwise
+  /// the engine streams while downloading (progress dialog with
+  /// Cancel — cancelling stops the session, never a blank player).
+  Future<void> _playTorrent(TorrentResult result, int? episode) async {
+    if (_episodes.isEmpty) return;
+    final Episode initial = episode == null
+        ? _episodes.first
+        : _episodes.firstWhere(
+            (Episode e) => e.number == episode,
+            orElse: () => _episodes.first,
+          );
+    final String? local = await _services.torrents.localFileUrl(
+      result.infoHash,
+    );
+    final ResolvedStream stream;
+    if (local != null) {
+      stream = ResolvedStream(
+        url: local,
+        label: 'Torrent • Downloaded',
+        source: 'Torrent',
+      );
+    } else {
+      final TorrentSession? session = await _startTorrentWithDialog(
+        result,
+        initial,
+      );
+      if (session == null || !mounted) return;
+      late final String url;
+      try {
+        url = _services.torrents.streamUrlFor(session);
+      } on TorrentException catch (e) {
+        await _showResolveError(e.message, initial);
+        return;
+      }
+      stream = ResolvedStream(
+        url: url,
+        label: 'Torrent ${result.qualityBadge} • ${result.title}',
+        source: 'Torrent',
+      );
+    }
+    _torrentMode = true;
+    _store.markProgress(_anime, initial.number);
+    _autoStatus(initial);
+    await _openPlayerWithStream(stream: stream, initial: initial);
+    _torrentMode = false;
+  }
+
+  /// Start the torrent engine with a progress dialog (status text +
+  /// Cancel). Returns the session, or null when the start failed or
+  /// the user cancelled — the caller shows the error state, never a
+  /// blank player.
+  Future<TorrentSession?> _startTorrentWithDialog(
+    TorrentResult result,
+    Episode episode,
+  ) async {
+    bool cancelled = false;
+    bool dialogOpen = true;
+    String? failure;
+    final ValueNotifier<String> status = ValueNotifier<String>(
+      'Getting torrent file…',
+    );
+    final Future<TorrentSession?> work = _services.torrents
+        .startStreaming(
+          result,
+          onStatus: (String s) {
+            if (!cancelled) status.value = s;
+          },
+        )
+        .then<TorrentSession?>((TorrentSession s) => s)
+        .catchError((Object e) {
+          if (cancelled) return null;
+          if (e is TorrentException) {
+            failure = e.message;
+            status.value = e.message;
+          }
+          return null;
+        });
+    // Close the dialog the moment the work finishes.
+    unawaited(
+      work.then((_) {
+        if (dialogOpen && mounted) Navigator.of(context).pop();
+      }),
+    );
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext context) {
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            title: Text(
+              result.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            content: ValueListenableBuilder<String>(
+              valueListenable: status,
+              builder: (BuildContext context, String value, Widget? _) {
+                return Row(
+                  children: <Widget>[
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Text(value)),
+                  ],
+                );
+              },
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () {
+                  cancelled = true;
+                  unawaited(_services.torrents.stopSession());
+                  Navigator.of(context).pop();
+                },
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    dialogOpen = false;
+    status.dispose();
+    if (cancelled) return null;
+    final TorrentSession? session = await work;
+    if (session == null && mounted) {
+      await _showResolveError(
+        failure ??
+            'Couldn\'t start this torrent — try a release with more seeders.',
+        episode,
+      );
+    }
+    return session;
+  }
+
+  /// In-player episode switch while in torrent mode: search torrents
+  /// for the new episode and stream the best result. Returns null
+  /// when nothing matched — the player shows its error state.
+  Future<ResolvedStream?> _resolveTorrentEpisode(Episode episode) async {
+    final TorrentSearchOutcome outcome;
+    if (_anime.isMovie) {
+      outcome = await _services.torrentSearch.searchMovie(
+        titles: _torrentTitles,
+        year: _anime.year > 0 ? _anime.year : null,
+      );
+    } else {
+      outcome = await _services.torrentSearch.searchEpisode(
+        titles: _torrentTitles,
+        episode: episode.number,
+        season: _anime.seasonNumber,
+      );
+    }
+    if (outcome.results.isEmpty) return null;
+    final TorrentResult result = outcome.results.first;
+    final String? local = await _services.torrents.localFileUrl(
+      result.infoHash,
+    );
+    if (local != null) {
+      return ResolvedStream(
+        url: local,
+        label: 'Torrent • Downloaded',
+        source: 'Torrent',
+      );
+    }
+    try {
+      final TorrentSession session = await _services.torrents.startStreaming(
+        result,
+      );
+      return ResolvedStream(
+        url: _services.torrents.streamUrlFor(session),
+        label: 'Torrent ${result.qualityBadge} • ${result.title}',
+        source: 'Torrent',
+      );
+    } on TorrentException {
+      return null;
+    }
   }
 
   Future<void> _openPlayerWithStream({
@@ -506,7 +717,9 @@ class _DetailScreenState extends State<DetailScreen> {
           currentDebrid: _selectedDebrid,
           onServerChanged: _onPlayerServerChanged,
           downloads: _services.downloads,
+          torrentService: _torrentMode ? _services.torrents : null,
           onResolveEpisode: (Episode episode) async {
+            if (_torrentMode) return _resolveTorrentEpisode(episode);
             return _services.resolveEpisode(
               anime: _anime,
               episode: episode.number,
@@ -1077,6 +1290,21 @@ class _DetailScreenState extends State<DetailScreen> {
                 },
                 onToggleDownload: _toggleDownload,
               ),
+              // Torrents (0.2.36): its OWN section below the
+              // episodes — never in the server picker / Sources
+              // list. P2P only, no debrid.
+              if (_episodes.isNotEmpty)
+                TorrentSection(
+                  key: ValueKey<String>('torrents-${_anime.id}'),
+                  anime: _anime,
+                  initialEpisode:
+                      _store.progressEpisodeFor(_anime) ??
+                      _anime.currentEpisode ??
+                      1,
+                  search: _services.torrentSearch,
+                  torrents: _services.torrents,
+                  onPlayTorrent: _playTorrent,
+                ),
             ],
           );
         },

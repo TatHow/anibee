@@ -1,0 +1,62 @@
+<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0">
+	<channel>
+		<title>Nyaa - &#34;Jujutsu Kaisen 1&#34; - Torrent File RSS</title>
+		<description>RSS Feed for &#34;Jujutsu Kaisen 1&#34;</description>
+		<link>https://nyaa.si/</link>
+		<atom:link href="https://nyaa.si/?page=rss" rel="self" type="application/rss+xml" />
+				<item>
+			<title>[SonicMaster] Jujutsu Kaisen Season 3 (BD 1080p HEVC) [Multi-Audio] [Multi-Sub]</title>
+				<link>https://nyaa.si/download/2192222.torrent</link>
+				<guid isPermaLink="true">https://nyaa.si/view/2192222</guid>
+				<pubDate>Mon, 30 Nov 2026 17:25:50 -0000</pubDate>
+
+				<nyaa:seeders>27</nyaa:seeders>
+				<nyaa:leechers>6</nyaa:leechers>
+				<nyaa:downloads>179</nyaa:downloads>
+				<nyaa:infoHash>5bf638def5443d4d828298ee9ef17c04b6da9f65</nyaa:infoHash>
+			<nyaa:categoryId>1_2</nyaa:categoryId>
+			<nyaa:category>Anime - English-translated</nyaa:category>
+			<nyaa:size>73.7 GiB</nyaa:size>
+			<nyaa:comments>1</nyaa:comments>
+			<nyaa:trusted>No</nyaa:trusted>
+			<nyaa:remake>No</nyaa:remake>
+			<description><![CDATA[<a href="https://nyaa.si/view/2192222">#2192222 | [SonicMaster] Jujutsu Kaisen Season 3 (BD 1080p HEVC) [Multi-Audio] [Multi-Sub]</a> | 73.7 GiB | Anime - English-translated | 5bf638def5443d4d828298ee9ef17c04b6da9f65]]></description>
+		</item>
+		<item>
+			<title>[Anime Time] Jujutsu Kaisen Season 3 (Episodes 3,4,5 (Fixed),12) [BD] [Dual Audio][1080p][HEVC 10bit x265][OPUS][Eng Sub] [Batch]</title>
+				<link>https://nyaa.si/download/2181829.torrent</link>
+				<guid isPermaLink="true">https://nyaa.si/view/2181829</guid>
+				<pubDate>Tue, 03 Nov 2026 03:19:50 -0000</pubDate>
+
+				<nyaa:seeders>52</nyaa:seeders>
+				<nyaa:leechers>1</nyaa:leechers>
+				<nyaa:downloads>1224</nyaa:downloads>
+				<nyaa:infoHash>bc3a6136d26bdd7666c41fb70a07935dcf523994</nyaa:infoHash>
+			<nyaa:categoryId>1_2</nyaa:categoryId>
+			<nyaa:category>Anime - English-translated</nyaa:category>
+			<nyaa:size>2.7 GiB</nyaa:size>
+			<nyaa:comments>0</nyaa:comments>
+			<nyaa:trusted>No</nyaa:trusted>
+			<nyaa:remake>Yes</nyaa:remake>
+			<description><![CDATA[<a href="https://nyaa.si/view/2181829">#2181829 | [Anime Time] Jujutsu Kaisen Season 3 (Episodes 3,4,5 (Fixed),12) [BD] [Dual Audio][1080p][HEVC 10bit x265][OPUS][Eng Sub] [Batch]</a> | 2.7 GiB | Anime - English-translated | bc3a6136d26bdd7666c41fb70a07935dcf523994]]></description>
+		</item>
+		<item>
+			<title>[Anime Time] Jujutsu Kaisen (Season 1,2,3 &amp; Fixed S03E05,S03E06 + Movie) [BD] [Dual Audio][1080p][HEVC 10bit x265][OPUS][Eng Sub] [Batch]</title>
+				<link>https://nyaa.si/download/2181828.torrent</link>
+				<guid isPermaLink="true">https://nyaa.si/view/2181828</guid>
+				<pubDate>Tue, 03 Nov 2026 03:15:25 -0000</pubDate>
+
+				<nyaa:seeders>38</nyaa:seeders>
+				<nyaa:leechers>25</nyaa:leechers>
+				<nyaa:downloads>846</nyaa:downloads>
+				<nyaa:infoHash>a174f01a3a3f4b9071985c9fd7ba9ef2fbb7de14</nyaa:infoHash>
+			<nyaa:categoryId>1_2</nyaa:categoryId>
+			<nyaa:category>Anime - English-translated</nyaa:category>
+			<nyaa:size>45.9 GiB</nyaa:size>
+			<nyaa:comments>3</nyaa:comments>
+			<nyaa:trusted>No</nyaa:trusted>
+			<nyaa:remake>Yes</nyaa:remake>
+			<description><![CDATA[<a href="https://nyaa.si/view/2181828">#2181828 | [Anime Time] Jujutsu Kaisen (Season 1,2,3 &amp; Fixed S03E05,S03E06 + Movie) [BD] [Dual Audio][1080p][HEVC 10bit x265][OPUS][Eng Sub] [Batch]</a> | 45.9 GiB | Anime - English-translated | a174f01a3a3f4b9071985c9fd7ba9ef2fbb7de14]]></description>
+		</item>
+	</channel>
+</rss>

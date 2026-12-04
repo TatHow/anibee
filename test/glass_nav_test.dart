@@ -1,5 +1,6 @@
 import 'package:anibee/widgets/glass_nav.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_bottom_nav/liquid_glass_bottom_nav.dart';
 
@@ -114,6 +115,7 @@ void main() {
     required bool isDark,
     required ValueChanged<int> onTap,
     EdgeInsets padding = EdgeInsets.zero,
+    bool shrunk = false,
   }) async {
     // Same phone-size surface as pumpNav — the shell Stack must be
     // the full 390x844 screen or the box clamps to the 800x600 test
@@ -136,8 +138,8 @@ void main() {
               child: Stack(
                 children: <Widget>[
                   Positioned(
-                    left: 28,
-                    right: 28,
+                    left: shrunk ? 72 : 28,
+                    right: shrunk ? 72 : 28,
                     bottom: 22,
                     child: GlassNavBar(
                       currentIndex: 0,
@@ -145,6 +147,7 @@ void main() {
                       accent: const Color(0xFF34C759),
                       isDark: isDark,
                       navStyle: navStyle,
+                      shrunk: shrunk,
                     ),
                   ),
                 ],
@@ -429,6 +432,158 @@ void main() {
       for (final String label in labels) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
+    });
+  });
+
+  /// 0.2.38 SCROLL-SHRINK NAV (user reference video, design
+  /// approved "nice"): expanded = wide pill, icons + labels,
+  /// selected filled pink; shrunk (scrolling down) = compact
+  /// centered pill, icons only, selected in a soft pink bubble.
+  /// The shell animates insets 28 -> 72 and drives [GlassNavBar
+  /// .shrunk] from scroll direction; height morphs 56 -> 48.
+  group('0.2.38 scroll-shrink nav', () {
+    test('navShrunkForScroll thresholds', () {
+      // Near the top: always expanded, whatever the direction.
+      expect(
+        navShrunkForScroll(
+          current: true,
+          direction: ScrollDirection.reverse,
+          pixels: 0,
+        ),
+        isFalse,
+      );
+      expect(
+        navShrunkForScroll(
+          current: true,
+          direction: ScrollDirection.idle,
+          pixels: 40,
+        ),
+        isFalse,
+      );
+      // Scrolling down past the threshold shrinks.
+      expect(
+        navShrunkForScroll(
+          current: false,
+          direction: ScrollDirection.reverse,
+          pixels: 200,
+        ),
+        isTrue,
+      );
+      // Small downward wiggle near the top does not shrink.
+      expect(
+        navShrunkForScroll(
+          current: false,
+          direction: ScrollDirection.reverse,
+          pixels: 60,
+        ),
+        isFalse,
+      );
+      // Scrolling up expands.
+      expect(
+        navShrunkForScroll(
+          current: true,
+          direction: ScrollDirection.forward,
+          pixels: 200,
+        ),
+        isFalse,
+      );
+      // Idle keeps the current state.
+      expect(
+        navShrunkForScroll(
+          current: true,
+          direction: ScrollDirection.idle,
+          pixels: 200,
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets('blurry shrunk: icons only, 48pt, bubble, taps work',
+        (WidgetTester tester) async {
+      int tapped = -1;
+      await pumpNavInShell(
+        tester,
+        navStyle: 'blurry',
+        isDark: true,
+        shrunk: true,
+        onTap: (int i) => tapped = i,
+      );
+      await tester.pumpAndSettle();
+      final Rect rect = tester.getRect(find.byType(GlassNavBar));
+      expect(rect.height, GlassNavBar.shrunkPillHeight); // 48
+      expect(rect.width, 390 - 144); // 72pt insets each side
+      expect(rect.bottom, 844 - 22);
+      // Labels are gone in the shrunk state.
+      for (final String label in <String>[
+        'Home',
+        'Search',
+        'Collection',
+        'Downloads',
+        'Settings',
+      ]) {
+        expect(find.text(label), findsNothing, reason: label);
+      }
+      // Soft pink bubble behind the selected icon.
+      final Iterable<Container> bubbles = tester.widgetList<Container>(
+        find.byWidgetPredicate(
+          (Widget w) =>
+              w is Container &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).color ==
+                  const Color(0xFF34C759).withValues(alpha: 0.22),
+        ),
+      );
+      expect(bubbles, isNotEmpty);
+      // All tabs still tappable: tap the 4th cell (Downloads).
+      await tester.tapAt(
+        Offset(rect.left + rect.width * 3.5 / 5, rect.center.dy),
+      );
+      await tester.pump();
+      expect(tapped, 3);
+    });
+
+    testWidgets('glass shrunk: labels off, 48pt bar, taps work',
+        (WidgetTester tester) async {
+      int tapped = -1;
+      await pumpNavInShell(
+        tester,
+        navStyle: 'glass',
+        isDark: true,
+        shrunk: true,
+        onTap: (int i) => tapped = i,
+      );
+      await tester.pumpAndSettle();
+      final Rect rect = tester.getRect(find.byType(GlassNavBar));
+      expect(rect.height, GlassNavBar.shrunkPillHeight);
+      expect(rect.width, 390 - 144);
+      final LiquidGlassNavBar bar =
+          tester.widget<LiquidGlassNavBar>(find.byType(LiquidGlassNavBar));
+      expect(bar.showLabels, isFalse);
+      expect(bar.height, GlassNavBar.shrunkPillHeight);
+      expect(bar.bubbleColor, isNotNull);
+      expect(find.text('Home'), findsNothing);
+      await tester.tapAt(
+        Offset(rect.left + rect.width * 1.5 / 5, rect.center.dy),
+      );
+      await tester.pump();
+      expect(tapped, 1);
+    });
+
+    testWidgets('glass expanded: labels on, 56pt bar',
+        (WidgetTester tester) async {
+      await pumpNavInShell(
+        tester,
+        navStyle: 'glass',
+        isDark: true,
+        onTap: (_) {},
+      );
+      await tester.pumpAndSettle();
+      final LiquidGlassNavBar bar =
+          tester.widget<LiquidGlassNavBar>(find.byType(LiquidGlassNavBar));
+      expect(bar.showLabels, isTrue);
+      expect(bar.height, GlassNavBar.glassPillHeight);
+      expect(bar.bubbleColor, isNull);
+      expect(find.text('Home'), findsOneWidget);
     });
   });
 }

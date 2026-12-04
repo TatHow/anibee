@@ -178,6 +178,21 @@ class LiquidGlassNavBar extends StatefulWidget {
   /// back to the plain tinted container.
   final bool liquidActiveBubble;
 
+  /// AniBee patch (0.2.38): bar height, was hardcoded 56 (0.2.37;
+  /// stock 63). The scroll-shrink nav animates 56 -> 48, so height
+  /// is a parameter; bubble geometry derives from it. Defaults to
+  /// the 0.2.37 height so existing callers are unchanged.
+  final double height;
+
+  /// AniBee patch (0.2.38): hide labels in the shrunk nav state
+  /// (icons only). Defaults to true (stock behavior).
+  final bool showLabels;
+
+  /// AniBee patch (0.2.38): resting-bubble color override. Null
+  /// keeps the stock dark/light bubble; the shrunk nav passes a
+  /// soft accent tint.
+  final Color? bubbleColor;
+
   /// Vertical space the floating nav occupies above the system bottom inset.
   /// Tab screens with scrollable content should add this as bottom padding.
   /// Composition: pill height 56 + bottom margin 16 + 12px breathing buffer = 84.0.
@@ -197,6 +212,9 @@ class LiquidGlassNavBar extends StatefulWidget {
     this.borderRadius = 34.0,
     this.dragRainbowBorder = false,
     this.liquidActiveBubble = true,
+    this.height = 56.0,
+    this.showLabels = true,
+    this.bubbleColor,
   });
 
   @override
@@ -382,7 +400,7 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
               ),
             ),
             SizedBox(
-              height: 56,
+              height: widget.height,
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final itemWidth = constraints.maxWidth / widget.items.length;
@@ -468,16 +486,20 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                             final normalWidth = itemWidth - 8;
                             // AniBee patch 0.2.37: bar 63 -> 56, bubble
                             // 53 -> 46, keeping the 5 px inset.
-                            const normalHeight = 46.0;
-                            const normalTop = (56.0 - normalHeight) / 2;
+                            // AniBee patch 0.2.38: height is a
+                            // parameter (scroll-shrink 56 -> 48);
+                            // bubble keeps the 5 px inset.
+                            final normalHeight = widget.height - 10;
+                            const normalTop = 5.0;
                             final normalLeft = displayIndex * itemWidth + 4.0;
 
                             // Held state: Enlarged capsule (maintains horizontal pill shape)
                             final heldWidth = itemWidth + 16.0;
                             // AniBee patch 0.2.37: held bubble 75 -> 68,
-                            // still overlapping the 56px container by 6 px.
-                            const heldHeight = 68.0;
-                            const heldTop = (56.0 - heldHeight) / 2;
+                            // still overlapping the container by 6 px.
+                            // AniBee patch 0.2.38: derived from height.
+                            final heldHeight = widget.height + 12;
+                            const heldTop = -6.0;
                             
                             // Track exact finger position clamped within the bar bounds
                             final exactCenterX = _dragX?.clamp(0.0, constraints.maxWidth) 
@@ -543,9 +565,10 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                                           // reference-app look: dark bubble, white icon.
                                           color: isDragging
                                               ? Colors.transparent
-                                              : (isDark
-                                                  ? Colors.black.withValues(alpha: 0.45)
-                                                  : activeColor.withValues(alpha: 0.15)),
+                                              : (widget.bubbleColor ??
+                                                  (isDark
+                                                      ? Colors.black.withValues(alpha: 0.45)
+                                                      : activeColor.withValues(alpha: 0.15))),
                                           borderRadius: BorderRadius.circular(widget.borderRadius),
                                         ),
                                       ),
@@ -590,7 +613,7 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                             final color = isActive ? activeColor : inactiveColor;
                             return SizedBox(
                               width: itemWidth,
-                              height: 56,
+                              height: widget.height,
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
@@ -610,17 +633,21 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                                           ),
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    item.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall
-                                        ?.merge(widget.labelStyle)
-                                        .copyWith(color: color, fontWeight: widget.labelStyle?.fontWeight ?? FontWeight.w500),
-                                  ),
+                                  // AniBee patch 0.2.38: labels hide in
+                                  // the shrunk nav state.
+                                  if (widget.showLabels) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      item.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.merge(widget.labelStyle)
+                                          .copyWith(color: color, fontWeight: widget.labelStyle?.fontWeight ?? FontWeight.w500),
+                                    ),
+                                  ],
                                 ],
                               ),
                             );

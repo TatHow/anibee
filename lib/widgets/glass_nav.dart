@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:liquid_glass_bottom_nav/liquid_glass_bottom_nav.dart';
 import 'package:reicon_flutter/reicon_flutter.dart';
 
@@ -26,6 +27,7 @@ class GlassNavBar extends StatelessWidget {
     required this.accent,
     required this.isDark,
     this.navStyle = 'glass',
+    this.shrunk = false,
   });
 
   final int currentIndex;
@@ -33,6 +35,14 @@ class GlassNavBar extends StatelessWidget {
   final Color accent;
   final bool isDark;
   final String navStyle;
+
+  /// 0.2.38 scroll-shrink nav (user reference video, design
+  /// approved "nice"): false = expanded wide pill with icons +
+  /// labels; true = compact centered pill, icons only, selected
+  /// icon filled pink in a soft pink bubble. The shell drives
+  /// this from scroll direction and animates the side insets;
+  /// height animates here.
+  final bool shrunk;
 
   /// Frosted design values — the blur sigma 4 of the 0.2.9–0.2.11
   /// 'glass' look, kept as the 'blurry' option (the default). The
@@ -55,27 +65,52 @@ class GlassNavBar extends StatelessWidget {
   /// shell's Positioned (was 16), icons 22 (was 24), labels 10
   /// (was 11). The vendored package bar height is patched to
   /// match (63 -> 56).
+  ///
+  /// 0.2.38 scroll-shrink: expanded stays 56/radius 28; shrunk is
+  /// 48 tall (radius 24), icons only, shell insets 28 -> 72 so the
+  /// pill is compact and centered. Height animates between the
+  /// two; radius follows height/2 (stadium in both states).
   static const double pillRadius = 28.0;
 
-  /// Height of the Liquid Glass pill — the package bar's fixed
-  /// 56 pt. The glass branch is built on a SizedBox of exactly this
-  /// height (0.2.14) so the nav can NEVER collapse to zero height.
+  /// Height of the Liquid Glass pill expanded — the package bar's
+  /// height. The glass branch is built on a SizedBox of exactly
+  /// the animated height (0.2.14) so the nav can NEVER collapse
+  /// to zero height.
   static const double glassPillHeight = 56.0;
 
-  // Navigation icons are Reicon Outline (reicon.dev, MIT) — no generic
-  // Material icons on the nav pill.
+  /// Shrunk pill height (0.2.38 scroll-shrink).
+  static const double shrunkPillHeight = 48.0;
+
+  /// Morph duration for height (shell insets use the same).
+  static const Duration morphDuration = Duration(milliseconds: 280);
+
+  // Navigation icons are Reicon (reicon.dev, MIT) — outline for
+  // unselected, filled for the selected tab (0.2.38 reference
+  // look: selected filled pink). No generic Material icons.
   static final List<_NavItem> _items = <_NavItem>[
-    _NavItem(Reicon.outline.home, 'Home'),
-    _NavItem(Reicon.outline.search, 'Search'),
-    _NavItem(Reicon.outline.bookmark, 'Collection'),
-    _NavItem(Reicon.outline.download, 'Downloads'),
-    _NavItem(Reicon.outline.settings, 'Settings'),
+    _NavItem(Reicon.outline.home, Reicon.filled.home, 'Home'),
+    _NavItem(Reicon.outline.search, Reicon.filled.search, 'Search'),
+    _NavItem(Reicon.outline.bookmark, Reicon.filled.bookmark, 'Collection'),
+    _NavItem(Reicon.outline.download, Reicon.filled.download, 'Downloads'),
+    _NavItem(Reicon.outline.settings, Reicon.filled.settings, 'Settings'),
   ];
 
   @override
   Widget build(BuildContext context) {
-    if (navStyle != 'blurry') return _buildLiquidGlass(context);
-    return _buildBlurry();
+    // Animate height (and radius, derived) between expanded and
+    // shrunk; the shell animates the side insets with the same
+    // duration/curve so the pill morphs as one piece.
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(
+        end: shrunk ? shrunkPillHeight : glassPillHeight,
+      ),
+      duration: morphDuration,
+      curve: Curves.easeOutCubic,
+      builder: (BuildContext context, double height, Widget? _) {
+        if (navStyle != 'blurry') return _buildLiquidGlass(context, height);
+        return _buildBlurry(height);
+      },
+    );
   }
 
   /// Liquid Glass (0.2.13, fixed 0.2.14): the real package bar — the
@@ -118,24 +153,29 @@ class GlassNavBar extends StatelessWidget {
   /// — the "reflection" the user saw on 0.2.15 (the base copy showed
   /// through the package bar's translucent fill). The package bar is
   /// now the ONLY item renderer in the 'glass' style.
-  Widget _buildLiquidGlass(BuildContext context) {
+  Widget _buildLiquidGlass(BuildContext context, double height) {
+    final double radius = height / 2;
     final LiquidGlassNavBar bar = LiquidGlassNavBar(
       items: <LiquidGlassNavItem>[
-        for (final _NavItem item in _items)
+        for (int i = 0; i < _items.length; i++)
           LiquidGlassNavItem(
-            id: item.label,
-            label: item.label,
+            id: _items[i].label,
+            label: _items[i].label,
             // No explicit colour — ReiconIcon falls back to the
             // package's IconTheme, so the package drives the
-            // active (accent) / inactive colours.
-            iconWidget: ReiconIcon(item.icon, size: 22),
+            // active (accent) / inactive colours. Selected tab
+            // uses the filled glyph (0.2.38 reference look).
+            iconWidget: ReiconIcon(
+              i == currentIndex ? _items[i].filledIcon : _items[i].icon,
+              size: shrunk ? 21 : 22,
+            ),
           ),
       ],
       selectedIndex: currentIndex,
       onTap: onTap,
       activeColor: accent,
       inactiveColor: isDark ? const Color(0xFFC7C7D1) : const Color(0xFF6E6E80),
-      iconSize: 22,
+      iconSize: shrunk ? 21 : 22,
       labelStyle: TextStyle(
         fontSize: 10,
         fontWeight: FontWeight.w600,
@@ -146,7 +186,13 @@ class GlassNavBar extends StatelessWidget {
         ],
       ),
       insets: 0,
-      borderRadius: pillRadius,
+      borderRadius: radius,
+      // 0.2.38 scroll-shrink (package AniBee patch): animated
+      // height, labels off when shrunk, soft pink bubble behind
+      // the selected icon when shrunk.
+      height: height,
+      showLabels: !shrunk,
+      bubbleColor: shrunk ? accent.withValues(alpha: 0.22) : null,
     );
     final Widget glass = isDark
         ? bar
@@ -164,19 +210,19 @@ class GlassNavBar extends StatelessWidget {
       child: glass,
     );
     return SizedBox(
-      height: glassPillHeight,
+      height: height,
       child: Stack(
         clipBehavior: Clip.none,
         children: <Widget>[
           // BASE LAYER (0.2.16): background ONLY — surface + border +
           // sheen, NO buttons. The pill without blur, non-positioned
-          // so the Stack takes its 56 pt height from it. It must
+          // so the Stack takes its height from it. It must
           // never render the nav items: the package bar below is the
           // only item renderer, and a second copy of the icons +
           // labels (slightly offset) is the "reflection" the user
           // saw on 0.2.15.
           _buildPill(
-            height: glassPillHeight,
+            height: height,
             blurred: false,
             includeButtons: false,
           ),
@@ -188,7 +234,7 @@ class GlassNavBar extends StatelessWidget {
             child: IgnorePointer(
               child: Container(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(pillRadius),
+                  borderRadius: BorderRadius.circular(radius),
                   border: Border.all(
                     color: Colors.white.withValues(alpha: 0.18),
                     width: 1,
@@ -206,8 +252,8 @@ class GlassNavBar extends StatelessWidget {
   /// surface (0xFF181C20 dark / solid white light). The blur is
   /// kept for the frosted edge treatment; the surface itself is
   /// opaque (0.2.15) so no scrolling content shows behind the icons.
-  Widget _buildBlurry() {
-    return _buildPill(height: glassPillHeight, blurred: true);
+  Widget _buildBlurry(double height) {
+    return _buildPill(height: height, blurred: true);
   }
 
   /// The pill's painted content (surface + border + sheen), shared
@@ -244,7 +290,7 @@ class GlassNavBar extends StatelessWidget {
       height: height,
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: BorderRadius.circular(pillRadius),
+        borderRadius: BorderRadius.circular(height / 2),
         border: Border.all(color: borderColor),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -265,6 +311,7 @@ class GlassNavBar extends StatelessWidget {
                       selected: i == currentIndex,
                       accent: accent,
                       isDark: isDark,
+                      shrunk: shrunk,
                       onTap: () => onTap(i),
                     ),
                   ),
@@ -274,17 +321,20 @@ class GlassNavBar extends StatelessWidget {
     );
     if (!blurred) return pill;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(pillRadius),
+      borderRadius: BorderRadius.circular(height / 2),
       child: BackdropFilter(filter: filter, child: pill),
     );
   }
 }
 
 class _NavItem {
-  const _NavItem(this.icon, this.label);
+  const _NavItem(this.icon, this.filledIcon, this.label);
 
-  /// Reicon outline path data (see Reicon.outline.*).
+  /// Reicon outline path data (unselected; see Reicon.outline.*).
   final String icon;
+
+  /// Reicon filled path data (selected tab; see Reicon.filled.*).
+  final String filledIcon;
   final String label;
 }
 
@@ -294,6 +344,7 @@ class _NavButton extends StatelessWidget {
     required this.selected,
     required this.accent,
     required this.isDark,
+    required this.shrunk,
     required this.onTap,
   });
 
@@ -301,33 +352,71 @@ class _NavButton extends StatelessWidget {
   final bool selected;
   final Color accent;
   final bool isDark;
+  final bool shrunk;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     // Unselected icons are light grey (dark mode) so every icon is
-    // clearly visible on the pill; selected = accent colour.
+    // clearly visible on the pill; selected = filled glyph in the
+    // accent colour (0.2.38 reference look).
     final Color color = selected
         ? accent
         : (isDark ? const Color(0xFFC7C7D1) : const Color(0xFF6E6E80));
+    final Widget icon = ReiconIcon(
+      selected ? item.filledIcon : item.icon,
+      size: shrunk ? 21 : 22,
+      color: color,
+    );
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(GlassNavBar.pillRadius),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
-          ReiconIcon(item.icon, size: 22, color: color),
-          const SizedBox(height: 2),
-          Text(
-            item.label,
-            style: TextStyle(
-              color: color,
-              fontSize: 10,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          // Shrunk + selected: soft pink bubble behind the icon
+          // (0.2.38 reference look). Expanded keeps the plain
+          // filled icon + pink label.
+          if (shrunk && selected)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.22),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: icon,
+            )
+          else
+            icon,
+          if (!shrunk) ...<Widget>[
+            const SizedBox(height: 2),
+            Text(
+              item.label,
+              style: TextStyle(
+                color: color,
+                fontSize: 10,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
   }
+}
+
+/// 0.2.38 scroll-shrink decision (pure — unit-tested): scrolling
+/// down (reverse) past a small threshold shrinks the pill;
+/// scrolling up (forward) expands it; near the top it is always
+/// expanded. The thresholds keep it from jittering on small
+/// scroll wiggles at the top of a page.
+bool navShrunkForScroll({
+  required bool current,
+  required ScrollDirection direction,
+  required double pixels,
+}) {
+  if (pixels <= 40) return false;
+  if (direction == ScrollDirection.reverse && pixels > 80) return true;
+  if (direction == ScrollDirection.forward) return false;
+  return current;
 }

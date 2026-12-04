@@ -49,6 +49,35 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _tab = 0;
 
+  /// 0.2.38 scroll-shrink nav: true while the user is scrolling
+  /// down a tab page (compact icons-only pill), false at the top
+  /// or scrolling up (wide pill with labels).
+  bool _navShrunk = false;
+
+  /// Drive [_navShrunk] from vertical scrolls in the tab pages.
+  /// Horizontal rows never shrink the nav; pushed routes (Detail,
+  /// player) are outside this listener's subtree, so their
+  /// scrolling cannot affect the pill. Never consumes the
+  /// notification.
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    bool next = _navShrunk;
+    if (notification is UserScrollNotification) {
+      next = navShrunkForScroll(
+        current: _navShrunk,
+        direction: notification.direction,
+        pixels: notification.metrics.pixels,
+      );
+    } else if (notification is ScrollUpdateNotification &&
+        notification.metrics.pixels <= 40) {
+      next = false;
+    }
+    if (next != _navShrunk) {
+      setState(() => _navShrunk = next);
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -229,7 +258,9 @@ class _AppShellState extends State<AppShell> {
     return Scaffold(
       body: Stack(
         children: <Widget>[
-          IndexedStack(
+          NotificationListener<ScrollNotification>(
+            onNotification: _onScrollNotification,
+            child: IndexedStack(
             index: _tab,
             children: <Widget>[
               _TabFade(
@@ -258,7 +289,10 @@ class _AppShellState extends State<AppShell> {
                   store: widget.store,
                   services: widget.services,
                   onOpenAnime: _openAnime,
-                  onBrowse: () => setState(() => _tab = 1),
+                  onBrowse: () => setState(() {
+                    _tab = 1;
+                    _navShrunk = false;
+                  }),
                 ),
               ),
               _TabFade(
@@ -280,6 +314,7 @@ class _AppShellState extends State<AppShell> {
                 ),
               ),
             ],
+            ),
           ),
           // 0.2.16: hide the nav pill entirely while the keyboard is
           // open. The Scaffold resizes for the keyboard, so the
@@ -293,11 +328,17 @@ class _AppShellState extends State<AppShell> {
           if (MediaQuery.of(context).viewInsets.bottom <= 0)
             // 0.2.37: pill smaller from all four sides (user ask) —
             // side insets 16 -> 28, bottom 20 -> 22, height 63 -> 56
-            // (glass_nav.dart). Positioned still talks directly to
-            // the Stack.
-            Positioned(
-              left: 28,
-              right: 28,
+            // (glass_nav.dart). 0.2.38 scroll-shrink (reference
+            // video, design approved): scrolling down animates the
+            // insets 28 -> 72 (compact centered pill, icons only,
+            // height 56 -> 48 inside GlassNavBar); scrolling up or
+            // back near the top expands it again. AnimatedPositioned
+            // still talks directly to the Stack.
+            AnimatedPositioned(
+              duration: GlassNavBar.morphDuration,
+              curve: Curves.easeOutCubic,
+              left: _navShrunk ? 72 : 28,
+              right: _navShrunk ? 72 : 28,
               bottom: 22,
               // ListenableBuilder so the pill restyles the moment the
               // Navigation Style is tapped in Settings.
@@ -305,10 +346,14 @@ class _AppShellState extends State<AppShell> {
                 listenable: widget.store,
                 builder: (BuildContext context, Widget? _) => GlassNavBar(
                   currentIndex: _tab,
-                  onTap: (int i) => setState(() => _tab = i),
+                  onTap: (int i) => setState(() {
+                    _tab = i;
+                    _navShrunk = false;
+                  }),
                   accent: accent,
                   isDark: isDark,
                   navStyle: widget.store.navStyle,
+                  shrunk: _navShrunk,
                 ),
               ),
             ),

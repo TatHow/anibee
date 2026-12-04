@@ -639,7 +639,7 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                     '${ep.number}',
                     style: TextStyle(
                       color: highlighted
-                          ? Colors.white
+                          ? AppTheme.onAccent(accent)
                           : (watched ? secondaryText : primaryText),
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -653,7 +653,7 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                     child: Icon(
                       Icons.check_rounded,
                       size: 12,
-                      color: highlighted ? Colors.white : accent,
+                      color: highlighted ? AppTheme.onAccent(accent) : accent,
                     ),
                   ),
                 if (dlStatus == 'downloading')
@@ -666,7 +666,7 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                       child: CircularProgressIndicator(
                         value: dlProgress,
                         strokeWidth: 2,
-                        color: highlighted ? Colors.white : accent,
+                        color: highlighted ? AppTheme.onAccent(accent) : accent,
                       ),
                     ),
                   )
@@ -677,7 +677,7 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                     child: Icon(
                       Icons.download_done_rounded,
                       size: 12,
-                      color: highlighted ? Colors.white : accent,
+                      color: highlighted ? AppTheme.onAccent(accent) : accent,
                     ),
                   ),
               ],

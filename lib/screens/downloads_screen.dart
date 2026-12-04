@@ -395,7 +395,7 @@ class _DownloadsList extends StatelessWidget {
                                   quality,
                                   style: TextStyle(
                                     color: quality == '4K'
-                                        ? Colors.white
+                                        ? AppTheme.onAccent(accent)
                                         : primaryText,
                                     fontSize: 10,
                                     fontWeight: FontWeight.w800,

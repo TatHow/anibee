@@ -433,7 +433,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     genre,
                     style: TextStyle(
                       color: selected
-                          ? Colors.white
+                          ? AppTheme.onAccent(accent)
                           : (isDark
                                 ? AppTheme.textSecondaryDark
                                 : AppTheme.textSecondaryLight),
@@ -600,7 +600,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: i == _tab
-                                      ? Colors.white
+                                      ? AppTheme.onAccent(accent)
                                       : secondaryText,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,

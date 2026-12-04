@@ -4257,7 +4257,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                               },
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: accent,
-                                foregroundColor: Colors.white,
+                                foregroundColor: AppTheme.onAccent(accent),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(8),
                                 ),
@@ -4860,8 +4860,8 @@ class _PanelRadio extends StatelessWidget {
           ? Container(
               width: 8,
               height: 8,
-              decoration: const BoxDecoration(
-                color: Colors.white,
+              decoration: BoxDecoration(
+                color: AppTheme.onAccent(accent),
                 shape: BoxShape.circle,
               ),
             )
@@ -5067,7 +5067,7 @@ class _ErrorState extends StatelessWidget {
                 onPressed: onRetry,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: accent,
-                  foregroundColor: Colors.white,
+                  foregroundColor: AppTheme.onAccent(accent),
                 ),
                 child: const Text('Retry'),
               ),
@@ -5149,7 +5149,7 @@ class _AutoplayOverlay extends StatelessWidget {
                     onPressed: onPlayNow,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: accent,
-                      foregroundColor: Colors.white,
+                      foregroundColor: AppTheme.onAccent(accent),
                     ),
                     child: const Text('Play now'),
                   ),
@@ -5210,7 +5210,7 @@ class _EpisodeCell extends StatelessWidget {
         child: Text(
           '${episode.number}',
           style: TextStyle(
-            color: selected ? Colors.white : Colors.white70,
+            color: selected ? AppTheme.onAccent(accent) : Colors.white70,
             fontWeight: FontWeight.w700,
           ),
         ),

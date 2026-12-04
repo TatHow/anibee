@@ -264,7 +264,7 @@ class _ListTab extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             color: selected
-                ? Colors.white
+                ? AppTheme.onAccent(accent)
                 : (isDark
                       ? AppTheme.textSecondaryDark
                       : AppTheme.textSecondaryLight),
@@ -342,7 +342,9 @@ class _EmptyList extends StatelessWidget {
             onPressed: onBrowse,
             style: ElevatedButton.styleFrom(
               backgroundColor: Theme.of(context).colorScheme.primary,
-              foregroundColor: Colors.white,
+              foregroundColor: AppTheme.onAccent(
+                Theme.of(context).colorScheme.primary,
+              ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),

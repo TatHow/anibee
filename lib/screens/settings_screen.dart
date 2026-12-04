@@ -1095,7 +1095,7 @@ class _AccountTile extends StatelessWidget {
             onPressed: onButton,
             style: ElevatedButton.styleFrom(
               backgroundColor: color,
-              foregroundColor: Colors.white,
+              foregroundColor: AppTheme.onAccent(color),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
               ),

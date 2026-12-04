@@ -298,7 +298,7 @@ class _TorrentSectionState extends State<TorrentSection> {
                           '${(s + kRangeSize - 1).clamp(1, total).toString().padLeft(3, '0')}',
                           style: TextStyle(
                             color: s == _rangeStart
-                                ? Colors.white
+                                ? AppTheme.onAccent(accent)
                                 : primaryText,
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -337,7 +337,7 @@ class _TorrentSectionState extends State<TorrentSection> {
                   child: Text(
                     'EP $ep',
                     style: TextStyle(
-                      color: selected ? Colors.white : primaryText,
+                      color: selected ? AppTheme.onAccent(accent) : primaryText,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                     ),
@@ -782,7 +782,7 @@ class _TorrentRow extends StatelessWidget {
                 result.qualityBadge,
                 style: TextStyle(
                   color: result.quality == TorrentQuality.q2160
-                      ? Colors.white
+                      ? AppTheme.onAccent(accent)
                       : primaryText,
                   fontSize: 11,
                   fontWeight: FontWeight.w800,

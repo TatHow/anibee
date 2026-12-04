@@ -21,13 +21,22 @@ class AppTheme {
 
   static const Color success = Color(0xFF34C759);
 
+  /// Foreground (text/icon) that stays readable ON an accent
+  /// background (0.2.38): dark on light accents (white, yellow,
+  /// orange), white on dark accents. White accent made PLAY/tab/
+  /// SUB labels invisible white-on-white (user screenshot).
+  static Color onAccent(Color accent) =>
+      accent.computeLuminance() > 0.5 ? textPrimaryLight : Colors.white;
+
   static ThemeData dark(Color accent) {
     return ThemeData(
       brightness: Brightness.dark,
       scaffoldBackgroundColor: bgDark,
       colorScheme: ColorScheme.dark(
         primary: accent,
+        onPrimary: onAccent(accent),
         secondary: accent,
+        onSecondary: onAccent(accent),
         surface: cardDark,
       ),
       appBarTheme: const AppBarTheme(
@@ -81,7 +90,9 @@ class AppTheme {
       scaffoldBackgroundColor: bgLight,
       colorScheme: ColorScheme.light(
         primary: accent,
+        onPrimary: onAccent(accent),
         secondary: accent,
+        onSecondary: onAccent(accent),
         surface: cardLight,
       ),
       appBarTheme: const AppBarTheme(

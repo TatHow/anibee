@@ -5,6 +5,7 @@ import 'package:reicon_flutter/reicon_flutter.dart';
 
 import '../models.dart';
 import '../settings_store.dart';
+import '../theme.dart';
 import '../widgets/reicon_icon.dart';
 
 /// "Server for this episode" bottom sheet — Anilili style
@@ -467,7 +468,7 @@ class _Pill extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: selected ? Colors.white : Colors.white70,
+            color: selected ? AppTheme.onAccent(accent) : Colors.white70,
             fontSize: 13,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           ),
@@ -511,7 +512,7 @@ class _DebridCard extends StatelessWidget {
                 ReiconIcon(
                   Reicon.outline.bolt,
                   size: 16,
-                  color: selected ? Colors.white : accent,
+                  color: selected ? AppTheme.onAccent(accent) : accent,
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -519,17 +520,19 @@ class _DebridCard extends StatelessWidget {
                     name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: selected
+                          ? AppTheme.onAccent(accent)
+                          : Colors.white,
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
                 if (selected)
-                  const Icon(
+                  Icon(
                     Icons.check_rounded,
-                    color: Colors.white,
+                    color: AppTheme.onAccent(accent),
                     size: 18,
                   ),
               ],
@@ -539,14 +542,16 @@ class _DebridCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 color: selected
-                    ? Colors.white.withValues(alpha: 0.22)
+                    ? AppTheme.onAccent(accent).withValues(alpha: 0.22)
                     : Colors.black.withValues(alpha: 0.35),
                 borderRadius: BorderRadius.circular(6),
               ),
-              child: const Text(
+              child: Text(
                 'CACHED',
                 style: TextStyle(
-                  color: Colors.white70,
+                  color: selected
+                      ? AppTheme.onAccent(accent).withValues(alpha: 0.8)
+                      : Colors.white70,
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                 ),
@@ -576,7 +581,8 @@ class _ServerCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color iconColor = selected ? Colors.white : accent;
+    final Color iconColor =
+        selected ? AppTheme.onAccent(accent) : accent;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
@@ -599,7 +605,7 @@ class _ServerCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: selected ? Colors.white : Colors.white,
+                      color: selected ? AppTheme.onAccent(accent) : Colors.white,
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
@@ -608,13 +614,15 @@ class _ServerCard extends StatelessWidget {
                 ReiconIcon(
                   Reicon.outline.download,
                   size: 16,
-                  color: selected ? Colors.white70 : Colors.white54,
+                  color: selected
+                        ? AppTheme.onAccent(accent).withValues(alpha: 0.7)
+                        : Colors.white54,
                 ),
                 if (selected) ...<Widget>[
                   const SizedBox(width: 4),
-                  const Icon(
+                  Icon(
                     Icons.check_rounded,
-                    color: Colors.white,
+                    color: AppTheme.onAccent(accent),
                     size: 18,
                   ),
                 ],
@@ -625,14 +633,14 @@ class _ServerCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 color: selected
-                    ? Colors.white.withValues(alpha: 0.22)
+                    ? AppTheme.onAccent(accent).withValues(alpha: 0.22)
                     : Colors.black.withValues(alpha: 0.35),
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
                 variant.toUpperCase(),
                 style: TextStyle(
-                  color: selected ? Colors.white : Colors.white70,
+                  color: selected ? AppTheme.onAccent(accent) : Colors.white70,
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                 ),

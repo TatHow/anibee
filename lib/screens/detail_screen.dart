@@ -978,19 +978,19 @@ class _DetailScreenState extends State<DetailScreen> {
                             color: accent,
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
                               Icon(
                                 Icons.play_arrow_rounded,
                                 size: 16,
-                                color: Colors.white,
+                                color: AppTheme.onAccent(accent),
                               ),
-                              SizedBox(width: 4),
+                              const SizedBox(width: 4),
                               Text(
                                 'PLAY',
                                 style: TextStyle(
-                                  color: Colors.white,
+                                  color: AppTheme.onAccent(accent),
                                   fontSize: 13,
                                   fontWeight: FontWeight.w800,
                                 ),
@@ -1142,7 +1142,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: _detailTab == tab
-                                      ? Colors.white
+                                      ? AppTheme.onAccent(accent)
                                       : secondaryText,
                                   fontSize: 13,
                                   fontWeight: FontWeight.w800,
@@ -1233,7 +1233,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                     v.toUpperCase(),
                                     style: TextStyle(
                                       color: _subDub == v
-                                          ? Colors.white
+                                          ? AppTheme.onAccent(accent)
                                           : secondaryText,
                                       fontSize: 12,
                                       fontWeight: FontWeight.w800,
@@ -1366,7 +1366,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                         style: TextStyle(
                                           color:
                                               _seasons[i].id == _anime.anilistId
-                                              ? Colors.white
+                                              ? AppTheme.onAccent(accent)
                                               : primaryText,
                                           fontSize: 13,
                                           fontWeight: FontWeight.w800,

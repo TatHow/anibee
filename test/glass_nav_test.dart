@@ -19,7 +19,7 @@ void main() {
   }) async {
     // Phone-size surface (390x844): the shell Stack must be the
     // full phone screen or the 844-tall box gets clamped to the
-    // default 800x600 test viewport and the bottom: 20 math breaks.
+    // default 800x600 test viewport and the bottom: 22 math breaks.
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -58,7 +58,7 @@ void main() {
     );
     expect(bar.activeColor, const Color(0xFF34C759));
     expect(bar.selectedIndex, 0);
-    expect(bar.insets, 0); // shell already insets 16 pt each side
+    expect(bar.insets, 0); // shell already insets 28 pt each side (0.2.37)
     expect(bar.borderRadius, GlassNavBar.pillRadius);
     // The thin white rim sits above the glass.
     expect(find.byType(IgnorePointer), findsWidgets);
@@ -117,7 +117,7 @@ void main() {
   }) async {
     // Same phone-size surface as pumpNav — the shell Stack must be
     // the full 390x844 screen or the box clamps to the 800x600 test
-    // viewport and the bottom: 20 math breaks.
+    // viewport and the bottom: 22 math breaks.
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -136,9 +136,9 @@ void main() {
               child: Stack(
                 children: <Widget>[
                   Positioned(
-                    left: 16,
-                    right: 16,
-                    bottom: 20,
+                    left: 28,
+                    right: 28,
+                    bottom: 22,
                     child: GlassNavBar(
                       currentIndex: 0,
                       onTap: onTap,
@@ -157,7 +157,7 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('0.2.14: glass nav has real 63pt height in the shell',
+  testWidgets('0.2.37: glass nav has real 56pt height in the shell',
       (WidgetTester tester) async {
     await pumpNavInShell(
       tester,
@@ -166,10 +166,10 @@ void main() {
       onTap: (_) {},
     );
     final Rect rect = tester.getRect(find.byType(GlassNavBar));
-    expect(rect.height, GlassNavBar.glassPillHeight); // 63, never 0
-    expect(rect.width, 358); // 390 - 16 - 16
-    // Bottom edge sits exactly at the shell's bottom: 20.
-    expect(rect.bottom, 844 - 20);
+    expect(rect.height, GlassNavBar.glassPillHeight); // 56, never 0
+    expect(rect.width, 334); // 390 - 28 - 28 (0.2.37 smaller pill)
+    // Bottom edge sits exactly at the shell's bottom: 22.
+    expect(rect.bottom, 844 - 22);
   });
 
   testWidgets(
@@ -184,7 +184,7 @@ void main() {
     );
     final Rect rect = tester.getRect(find.byType(GlassNavBar));
     expect(rect.height, GlassNavBar.glassPillHeight);
-    expect(rect.bottom, 844 - 20);
+    expect(rect.bottom, 844 - 22);
   });
 
   testWidgets('0.2.14: glass nav items are tappable',
@@ -226,7 +226,7 @@ void main() {
     expect(find.text('Home'), findsOneWidget);
   });
 
-  testWidgets('0.2.14: blurry nav keeps 64pt height and taps work',
+  testWidgets('0.2.37: blurry nav keeps 56pt height and taps work',
       (WidgetTester tester) async {
     int tapped = -1;
     await pumpNavInShell(
@@ -236,8 +236,9 @@ void main() {
       onTap: (int i) => tapped = i,
     );
     final Rect rect = tester.getRect(find.byType(GlassNavBar));
-    expect(rect.height, 64);
-    expect(rect.bottom, 844 - 20);
+    expect(rect.height, 56);
+    expect(rect.bottom, 844 - 22);
+    expect(rect.width, 390 - 56); // 28pt insets each side
     await tester.tapAt(
       tester.getCenter(find.text('Downloads').first),
     );

@@ -1,7 +1,7 @@
 name: anibee
 description: "aniBee — personal iOS anime app. Miruro-linked, AniList-powered."
 publish_to: 'none'
-version: 0.2.36+40
+version: 0.2.37+41
 
 environment:
   sdk: ^3.13.5
@@ -110,9 +110,17 @@ dev_dependencies:
 # media_kit_video is vendored (packages/media_kit_video) — the ZoroX fork
 # with the iOS frame-export tap that feeds the PiP plugin. Byte-identical
 # to pub.dev 2.0.1 except that tap (see packages/media_kit_video/FORK.md).
+# dtorrent_task_v2 is vendored (packages/dtorrent_task_v2) — stock 0.6.0
+# hangs TorrentTask.start() forever when LSD multicast send fails (iOS
+# without the multicast entitlement): infinite retry before DHT/tracker
+# announce, so no peer is ever found. Patches are marked "AniBee patch"
+# in the vendored sources (LSD retry cap + non-blocking LSD/DHT start,
+# incoming-peer dedup fix). See packages/dtorrent_task_v2/FORK.md.
 dependency_overrides:
   media_kit_video:
     path: packages/media_kit_video
+  dtorrent_task_v2:
+    path: packages/dtorrent_task_v2
 
 flutter:
   uses-material-design: true

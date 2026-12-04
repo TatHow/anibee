@@ -171,10 +171,9 @@ packages:
   dtorrent_task_v2:
     dependency: "direct main"
     description:
-      name: dtorrent_task_v2
-      sha256: "1094f34bd3f1c81e703dd3c4086048ec119fa459cfd306d54b6a40d706ed09e1"
-      url: "https://pub.dev"
-    source: hosted
+      path: "packages/dtorrent_task_v2"
+      relative: true
+    source: path
     version: "0.6.0"
   equatable:
     dependency: transitive

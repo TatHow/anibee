@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:reicon_flutter/reicon_flutter.dart';
 
 import '../models.dart';
@@ -7,13 +11,14 @@ import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/reicon_icon.dart';
 
-/// Downloads: episodes saved for offline watching (0.2.5: REAL files
-/// — HLS segments + local playlist, or a direct file — via
-/// DownloadService). Tapping a completed download plays the local
-/// file offline; rows show the record's real title (never the old
-/// mock-catalogue fallback). Deleting removes the files, not just
-/// the row.
-class DownloadsScreen extends StatelessWidget {
+/// Downloads: episodes + torrents saved for offline watching.
+/// Fancy cards (0.2.37, design approved): storage summary on top,
+/// poster thumbnail, full title, episode + quality badge, progress
+/// bar with % + downloaded/total + live speed (+ peers for
+/// torrents), pause/resume + delete; completed shows Play + file
+/// size. Tapping a completed download plays the local file
+/// offline; deleting removes the files, not just the row.
+class DownloadsScreen extends StatefulWidget {
   const DownloadsScreen({
     super.key,
     required this.store,
@@ -24,8 +29,9 @@ class DownloadsScreen extends StatelessWidget {
 
   final SettingsStore store;
 
-  /// App services (download service + resolver for offline playback).
-  /// Null in tests — rows then only show state, no playback.
+  /// App services (download service + torrent service + resolver
+  /// for offline playback). Null in tests — rows then only show
+  /// state, no playback/pause/resume.
   final AppServices? services;
 
   /// Called with the download key when the user taps a row:
@@ -38,6 +44,49 @@ class DownloadsScreen extends StatelessWidget {
   final bool embedded;
 
   @override
+  State<DownloadsScreen> createState() => _DownloadsScreenState();
+}
+
+class _DownloadsScreenState extends State<DownloadsScreen> {
+  /// Total bytes under downloads/ (episodes + torrents), scanned
+  /// async; null until the first scan lands (or when unavailable).
+  int? _storageBytes;
+  String _scanSignature = '';
+
+  SettingsStore get store => widget.store;
+
+  void _maybeScanStorage(List<MapEntry<String, String>> entries) {
+    // Rescan when the set of downloads or their statuses change
+    // (added / completed / deleted) — not on every progress tick.
+    final String signature = entries
+        .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
+        .join('|');
+    if (signature == _scanSignature) return;
+    _scanSignature = signature;
+    unawaited(_scanStorage());
+  }
+
+  Future<void> _scanStorage() async {
+    try {
+      final Directory docs = await getApplicationDocumentsDirectory();
+      final Directory dir = Directory('${docs.path}/downloads');
+      int total = 0;
+      if (await dir.exists()) {
+        await for (final FileSystemEntity e in dir.list(recursive: true)) {
+          if (e is File) {
+            try {
+              total += await e.length();
+            } catch (_) {}
+          }
+        }
+      }
+      if (mounted) setState(() => _storageBytes = total);
+    } catch (_) {
+      // No path_provider (tests) — summary shows item count only.
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color primaryText = isDark
@@ -48,7 +97,7 @@ class DownloadsScreen extends StatelessWidget {
         : AppTheme.textSecondaryLight;
 
     return Scaffold(
-      appBar: embedded ? null : AppBar(title: const Text('Downloads')),
+      appBar: widget.embedded ? null : AppBar(title: const Text('Downloads')),
       body: ListenableBuilder(
         listenable: store,
         builder: (BuildContext context, Widget? _) {
@@ -56,13 +105,15 @@ class DownloadsScreen extends StatelessWidget {
               .downloadStatus
               .entries
               .toList();
+          _maybeScanStorage(entries);
           final Widget list = entries.isEmpty
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Text(
                       'No downloads yet.\nTap the download button on any '
-                      'episode to save it for offline watching.',
+                      'episode — or Download on a torrent — to save it '
+                      'for offline watching.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: secondaryText, fontSize: 14),
                     ),
@@ -71,11 +122,12 @@ class DownloadsScreen extends StatelessWidget {
               : _DownloadsList(
                   entries: entries,
                   store: store,
-                  services: services,
-                  onPlayDownload: onPlayDownload,
-                  topPadding: embedded ? 0 : 8,
+                  services: widget.services,
+                  onPlayDownload: widget.onPlayDownload,
+                  storageBytes: _storageBytes,
+                  topPadding: widget.embedded ? 0 : 8,
                 );
-          if (!embedded) return list;
+          if (!widget.embedded) return list;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -99,12 +151,32 @@ class DownloadsScreen extends StatelessWidget {
   }
 }
 
+/// '1.9 GiB' / '450 MiB' / '12 KiB' — binary units, one decimal.
+String formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  const List<String> units = <String>['KiB', 'MiB', 'GiB', 'TiB'];
+  double value = bytes / 1024;
+  int unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  final String text = value >= 100
+      ? value.toStringAsFixed(0)
+      : value.toStringAsFixed(1);
+  return '$text ${units[unit]}';
+}
+
+String formatSpeed(double bytesPerSec) =>
+    '${formatBytes(bytesPerSec.round())}/s';
+
 class _DownloadsList extends StatelessWidget {
   const _DownloadsList({
     required this.entries,
     required this.store,
     required this.services,
     required this.onPlayDownload,
+    required this.storageBytes,
     required this.topPadding,
   });
 
@@ -112,6 +184,7 @@ class _DownloadsList extends StatelessWidget {
   final SettingsStore store;
   final AppServices? services;
   final ValueChanged<String>? onPlayDownload;
+  final int? storageBytes;
   final double topPadding;
 
   @override
@@ -124,72 +197,153 @@ class _DownloadsList extends StatelessWidget {
     final Color secondaryText = isDark
         ? AppTheme.textSecondaryDark
         : AppTheme.textSecondaryLight;
+    final Color card = isDark ? AppTheme.cardDark : AppTheme.cardLight;
     final List<Anime> catalogue = mockCatalogue();
+
     return ListView.builder(
-      padding: EdgeInsets.fromLTRB(16, topPadding, 16, 32),
-      itemCount: entries.length,
+      padding: EdgeInsets.fromLTRB(16, topPadding, 16, 110),
+      itemCount: entries.length + 1,
       itemBuilder: (BuildContext context, int index) {
-        final MapEntry<String, String> entry = entries[index];
+        if (index == 0) {
+          // Storage summary (0.2.37 design).
+          return Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              color: card,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.storage_rounded, color: accent, size: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        storageBytes == null
+                            ? 'Downloads storage'
+                            : '${formatBytes(storageBytes!)} used',
+                        style: TextStyle(
+                          color: primaryText,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${entries.length} '
+                        '${entries.length == 1 ? 'item' : 'items'} · '
+                        'episodes + torrents',
+                        style: TextStyle(color: secondaryText, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        final MapEntry<String, String> entry = entries[index - 1];
+        final Map<String, dynamic>? record = store.downloadRecordFor(entry.key);
+        final bool isTorrent = record?['kind'] == 'torrent';
         final List<String> parts = entry.key.split(':');
         final String animeId = parts[0];
-        final String epNum = parts.length > 1 ? parts[1] : '?';
-        // Real title from the download record (0.2.5); the catalogue
-        // fallback only covers rows from before records existed.
-        final Map<String, dynamic>? record = store.downloadRecordFor(entry.key);
-        final String title =
-            record?['title'] as String? ??
-            catalogue
-                .firstWhere(
-                  (Anime a) => a.id == animeId,
-                  orElse: () => catalogue.first,
-                )
-                .title;
-        final List<Color> gradient = (record?['posterUrl'] as String?) != null
-            ? const <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)]
-            : catalogue
-                  .firstWhere(
-                    (Anime a) => a.id == animeId,
-                    orElse: () => catalogue.first,
-                  )
-                  .gradient;
+        // Real fields from the download record; catalogue fallback
+        // only covers rows from before records existed. Torrent
+        // keys ('torrent:<hash>') always carry a full record.
+        final Anime fallback = catalogue.firstWhere(
+          (Anime a) => a.id == animeId,
+          orElse: () => catalogue.first,
+        );
+        final String title = record?['title'] as String? ?? fallback.title;
+        final String? posterUrl = record?['posterUrl'] as String?;
+        final int episode =
+            (record?['episode'] as num?)?.toInt() ??
+            int.tryParse(parts.length > 1 ? parts[1] : '') ??
+            0;
+        final String? quality = record?['quality'] as String?;
         final String status = entry.value;
         final double progress = store.downloadProgress[entry.key] ?? 0;
-        final String subtitle = status == 'downloaded'
-            ? 'Episode $epNum • Ready offline — tap to play'
-            : status == 'downloading'
-            ? 'Episode $epNum • Downloading ${(progress * 100).toInt()}%'
-            : status == 'failed'
-            ? 'Episode $epNum • Failed — re-download from the episode list'
-            : status == 'paused'
-            ? 'Episode $epNum • Paused — Wi-Fi only hai'
-            : 'Episode $epNum • Queued';
+        final double? speed = store.downloadSpeedBps[entry.key];
+        final int? bytesDone = store.downloadBytesDone[entry.key];
+        final int? bytesTotal =
+            store.downloadBytesTotal[entry.key] ??
+            (record?['totalBytes'] as num?)?.toInt();
+        final int? peers = store.downloadPeers[entry.key];
+        final String? failReason = record?['failReason'] as String?;
+
+        final String metaLine = <String>[
+          if (episode > 0) 'Episode $episode' else 'Movie',
+          if (isTorrent) 'Torrent · ${record?['source'] ?? ''}',
+        ].join(' · ');
+
+        final String statsLine;
+        if (status == 'downloaded') {
+          statsLine = bytesTotal != null && bytesTotal > 0
+              ? 'Ready offline · ${formatBytes(bytesTotal)}'
+              : 'Ready offline — tap to play';
+        } else if (status == 'downloading') {
+          statsLine = <String>[
+            '${(progress * 100).toInt()}%',
+            if (bytesDone != null && bytesTotal != null && bytesTotal > 0)
+              '${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)}',
+            if (speed != null && speed > 0) formatSpeed(speed),
+            if (isTorrent && peers != null) '$peers peers',
+          ].join(' · ');
+        } else if (status == 'paused') {
+          statsLine = <String>[
+            'Paused',
+            '${(progress * 100).toInt()}%',
+            if (bytesDone != null && bytesTotal != null && bytesTotal > 0)
+              '${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)}',
+          ].join(' · ');
+        } else if (status == 'failed') {
+          statsLine = failReason ?? 'Failed — tap resume to retry';
+        } else {
+          statsLine = 'Queued';
+        }
+
+        final bool showBar =
+            status == 'downloading' ||
+            status == 'paused' ||
+            (status == 'failed' && progress > 0);
+
         return Container(
-          margin: const EdgeInsets.only(bottom: 8),
+          margin: const EdgeInsets.only(bottom: 10),
           decoration: BoxDecoration(
-            color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
-            borderRadius: BorderRadius.circular(12),
+            color: card,
+            borderRadius: BorderRadius.circular(14),
           ),
           child: InkWell(
             onTap: onPlayDownload == null
                 ? null
                 : () => onPlayDownload!(entry.key),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              padding: const EdgeInsets.all(12),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(colors: gradient),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    alignment: Alignment.center,
-                    child: ReiconIcon(
-                      Reicon.outline.play,
-                      size: 20,
-                      color: Colors.white,
+                  // Poster thumbnail (rounded), gradient fallback.
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      width: 56,
+                      height: 80,
+                      child: posterUrl != null && posterUrl.isNotEmpty
+                          ? Image.network(
+                              posterUrl,
+                              fit: BoxFit.cover,
+                              errorBuilder: (
+                                BuildContext context,
+                                Object error,
+                                StackTrace? stack,
+                              ) => _posterFallback(fallback.gradient),
+                            )
+                          : _posterFallback(fallback.gradient),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -199,41 +353,127 @@ class _DownloadsList extends StatelessWidget {
                       children: <Widget>[
                         Text(
                           title,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: primaryText,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w800,
                             fontSize: 14,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          subtitle,
-                          style: TextStyle(color: secondaryText, fontSize: 12),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: <Widget>[
+                            Flexible(
+                              child: Text(
+                                metaLine,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: secondaryText,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            if (quality != null && quality.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: quality == '4K'
+                                      ? accent
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(5),
+                                  border: quality == '4K'
+                                      ? null
+                                      : Border.all(color: secondaryText),
+                                ),
+                                child: Text(
+                                  quality,
+                                  style: TextStyle(
+                                    color: quality == '4K'
+                                        ? Colors.white
+                                        : primaryText,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        if (status == 'downloading') ...<Widget>[
-                          const SizedBox(height: 6),
-                          LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 4,
-                            color: accent,
+                        if (showBar) ...<Widget>[
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: progress.clamp(0.0, 1.0),
+                              minHeight: 5,
+                              backgroundColor: secondaryText.withValues(
+                                alpha: 0.25,
+                              ),
+                              valueColor: AlwaysStoppedAnimation<Color>(accent),
+                            ),
                           ),
                         ],
+                        const SizedBox(height: 6),
+                        Text(
+                          statsLine,
+                          style: TextStyle(
+                            color: status == 'failed'
+                                ? Colors.redAccent
+                                : secondaryText,
+                            fontSize: 12,
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    icon: ReiconIcon(Reicon.outline.trash, size: 22),
-                    onPressed: () async {
-                      // Delete the files too, not just the row.
-                      final AppServices? svc = services;
-                      if (svc != null) {
-                        await svc.downloads.removeDownload(entry.key, store);
-                      } else {
-                        await store.removeDownload(entry.key);
-                      }
-                    },
+                  const SizedBox(width: 4),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (status == 'downloaded')
+                        IconButton(
+                          icon: Icon(
+                            Icons.play_circle_fill_rounded,
+                            color: accent,
+                            size: 30,
+                          ),
+                          onPressed: onPlayDownload == null
+                              ? null
+                              : () => onPlayDownload!(entry.key),
+                        )
+                      else if (status == 'downloading')
+                        IconButton(
+                          icon: Icon(
+                            Icons.pause_circle_filled_rounded,
+                            color: accent,
+                            size: 30,
+                          ),
+                          onPressed: services == null
+                              ? null
+                              : () => _pause(entry.key, record),
+                        )
+                      else if (status == 'paused' || status == 'failed')
+                        IconButton(
+                          icon: Icon(
+                            Icons.play_circle_fill_rounded,
+                            color: accent,
+                            size: 30,
+                          ),
+                          onPressed: services == null
+                              ? null
+                              : () => _resume(entry.key, record),
+                        ),
+                      IconButton(
+                        icon: ReiconIcon(Reicon.outline.trash, size: 22),
+                        onPressed: () => _confirmDelete(context, entry, record),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -242,5 +482,82 @@ class _DownloadsList extends StatelessWidget {
         );
       },
     );
+  }
+
+  Widget _posterFallback(List<Color> gradient) {
+    return Container(
+      decoration: BoxDecoration(gradient: LinearGradient(colors: gradient)),
+      alignment: Alignment.center,
+      child: ReiconIcon(Reicon.outline.play, size: 22, color: Colors.white),
+    );
+  }
+
+  void _pause(String key, Map<String, dynamic>? record) {
+    final AppServices? svc = services;
+    if (svc == null) return;
+    if (record?['kind'] == 'torrent') {
+      unawaited(
+        svc.torrents.pauseTorrentDownload(record!['infoHash'] as String),
+      );
+    } else {
+      svc.downloads.pauseDownload(key);
+    }
+  }
+
+  void _resume(String key, Map<String, dynamic>? record) {
+    final AppServices? svc = services;
+    if (svc == null) return;
+    if (record?['kind'] == 'torrent') {
+      unawaited(
+        svc.torrents.resumeTorrentDownload(
+          record!['infoHash'] as String,
+          store,
+        ),
+      );
+    } else {
+      unawaited(svc.downloads.resumeDownload(key, store));
+    }
+  }
+
+  Future<void> _confirmDelete(
+    BuildContext context,
+    MapEntry<String, String> entry,
+    Map<String, dynamic>? record,
+  ) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Delete download?'),
+        content: Text(
+          'This deletes the saved file for '
+          '"${record?['title'] ?? 'this download'}".',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    // Delete the files too, not just the row. Torrent delete also
+    // stops the session/seeding.
+    final AppServices? svc = services;
+    if (svc != null && record?['kind'] == 'torrent') {
+      await svc.torrents.removeTorrentDownload(
+        record!['infoHash'] as String,
+        store,
+      );
+    } else if (svc != null) {
+      await svc.downloads.removeDownload(entry.key, store);
+    } else {
+      await store.removeDownloadRecord(entry.key);
+      await store.removeDownload(entry.key);
+    }
   }
 }

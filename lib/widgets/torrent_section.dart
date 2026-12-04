@@ -8,8 +8,11 @@ import '../services/torrent_search.dart';
 import '../services/torrent_service.dart';
 import '../theme.dart';
 
-/// "Torrents" section on the Detail screen (0.2.36) — its OWN section,
-/// separate from the server picker / Sources list. P2P only, no debrid.
+/// "Torrent Stream" tab content on the Detail screen (0.2.36 as a
+/// section below episodes; 0.2.37 moved into its own tab) —
+/// separate from the server picker / Sources list. P2P only, no
+/// debrid. Each row offers Play (stream while downloading) and
+/// Download (keep the file, Downloads tab).
 ///
 /// - Series: results for one episode (stepper to change it; default =
 ///   the episode PLAY would open). Movies: title-only search, no
@@ -32,6 +35,7 @@ class TorrentSection extends StatefulWidget {
     required this.search,
     required this.torrents,
     required this.onPlayTorrent,
+    this.onDownloadTorrent,
   });
 
   final Anime anime;
@@ -41,8 +45,12 @@ class TorrentSection extends StatefulWidget {
 
   /// Start streaming [result] for [episode] (`null` for movies) in
   /// the full player. The section itself never opens the player.
-  final Future<void> Function(TorrentResult result, int? episode)
-  onPlayTorrent;
+  final Future<void> Function(TorrentResult result, int? episode) onPlayTorrent;
+
+  /// Download [result] to keep (Downloads tab). Null hides the
+  /// per-row download button.
+  final Future<void> Function(TorrentResult result, int? episode)?
+  onDownloadTorrent;
 
   @override
   State<TorrentSection> createState() => _TorrentSectionState();
@@ -113,9 +121,7 @@ class _TorrentSectionState extends State<TorrentSection> {
     if (!mounted || gen != _searchGen) return;
     final Map<String, TorrentPartial> partials = <String, TorrentPartial>{};
     for (final TorrentResult r in outcome.results) {
-      final TorrentPartial? p = await widget.torrents.partialFor(
-        r.infoHash,
-      );
+      final TorrentPartial? p = await widget.torrents.partialFor(r.infoHash);
       if (p != null) partials[r.infoHash] = p;
     }
     if (!mounted || gen != _searchGen) return;
@@ -129,10 +135,7 @@ class _TorrentSectionState extends State<TorrentSection> {
   }
 
   void _changeEpisode(int delta) {
-    final int next = (_episode + delta).clamp(
-      1,
-      widget.anime.episodeCount,
-    );
+    final int next = (_episode + delta).clamp(1, widget.anime.episodeCount);
     if (next == _episode) return;
     setState(() => _episode = next);
     unawaited(_search());
@@ -214,11 +217,7 @@ class _TorrentSectionState extends State<TorrentSection> {
           ValueListenableBuilder<TorrentSession?>(
             valueListenable: widget.torrents.activeSession,
             builder:
-                (
-                  BuildContext context,
-                  TorrentSession? session,
-                  Widget? _,
-                ) {
+                (BuildContext context, TorrentSession? session, Widget? _) {
                   if (session == null) return const SizedBox.shrink();
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -230,9 +229,8 @@ class _TorrentSectionState extends State<TorrentSection> {
                       accent: accent,
                       onPause: () => widget.torrents.pauseSession(),
                       onResume: () => widget.torrents.resumeSession(),
-                      onRemove: () => widget.torrents.stopSession(
-                        deleteFiles: true,
-                      ),
+                      onRemove: () =>
+                          widget.torrents.stopSession(deleteFiles: true),
                     ),
                   );
                 },
@@ -278,12 +276,23 @@ class _TorrentSectionState extends State<TorrentSection> {
                   isActive:
                       widget.torrents.activeSession.value?.result.infoHash ==
                       r.infoHash,
+                  isDownloading:
+                      widget.torrents.activeSession.value?.result.infoHash ==
+                          r.infoHash &&
+                      (widget.torrents.activeSession.value?.isDownload ??
+                          false),
                   cardColor: card,
                   primaryText: primaryText,
                   secondaryText: secondaryText,
                   accent: accent,
                   onTap: () =>
                       widget.onPlayTorrent(r, _isMovie ? null : _episode),
+                  onDownload: widget.onDownloadTorrent == null
+                      ? null
+                      : () => widget.onDownloadTorrent!(
+                          r,
+                          _isMovie ? null : _episode,
+                        ),
                 ),
               ),
             ),
@@ -410,21 +419,30 @@ class _TorrentRow extends StatelessWidget {
     required this.result,
     required this.partial,
     required this.isActive,
+    required this.isDownloading,
     required this.cardColor,
     required this.primaryText,
     required this.secondaryText,
     required this.accent,
     required this.onTap,
+    required this.onDownload,
   });
 
   final TorrentResult result;
   final TorrentPartial? partial;
   final bool isActive;
+
+  /// Active session is a kept download (Downloads tab), not just
+  /// streaming.
+  final bool isDownloading;
   final Color cardColor;
   final Color primaryText;
   final Color secondaryText;
   final Color accent;
   final VoidCallback onTap;
+
+  /// Download-to-keep action; null hides the button.
+  final VoidCallback? onDownload;
 
   @override
   Widget build(BuildContext context) {
@@ -500,7 +518,9 @@ class _TorrentRow extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(
-                        'Streaming now — see progress above',
+                        isDownloading
+                            ? 'Downloading — progress above + Downloads tab'
+                            : 'Streaming now — see progress above',
                         style: TextStyle(color: accent, fontSize: 11),
                       ),
                     )
@@ -523,13 +543,34 @@ class _TorrentRow extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            Icon(
-              downloaded
-                  ? Icons.play_circle_fill_rounded
-                  : Icons.play_arrow_rounded,
-              color: accent,
-              size: 26,
+            const SizedBox(width: 4),
+            // Play (tap row / play icon) + Download-to-keep button.
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  downloaded
+                      ? Icons.play_circle_fill_rounded
+                      : Icons.play_arrow_rounded,
+                  color: accent,
+                  size: 26,
+                ),
+                if (onDownload != null && !downloaded)
+                  InkWell(
+                    onTap: onDownload,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        isDownloading
+                            ? Icons.downloading_rounded
+                            : Icons.download_rounded,
+                        color: isDownloading ? accent : secondaryText,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ],
         ),
@@ -572,110 +613,102 @@ class _ActiveSessionCard extends StatelessWidget {
       ),
       child: ValueListenableBuilder<TorrentProgress>(
         valueListenable: session.progress,
-        builder:
-            (BuildContext context, TorrentProgress p, Widget? _) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        builder: (BuildContext context, TorrentProgress p, Widget? _) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.download_rounded,
-                        size: 16,
-                        color: accent,
+                  Icon(Icons.download_rounded, size: 16, color: accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      p.complete
+                          ? 'Downloaded — ${session.result.title}'
+                          : p.paused
+                          ? 'Paused — ${session.result.title}'
+                          : 'Downloading — ${session.result.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: primaryText,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
                       ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          p.complete
-                              ? 'Downloaded — ${session.result.title}'
-                              : p.paused
-                              ? 'Paused — ${session.result.title}'
-                              : 'Downloading — ${session.result.title}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: primaryText,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      InkWell(
-                        onTap: p.complete
-                            ? null
-                            : (p.paused ? onResume : onPause),
-                        borderRadius: BorderRadius.circular(8),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            p.paused
-                                ? Icons.play_arrow_rounded
-                                : Icons.pause_rounded,
-                            size: 20,
-                            color: p.complete ? secondaryText : accent,
-                          ),
-                        ),
-                      ),
-                      InkWell(
-                        onTap: () async {
-                          final bool? remove = await showDialog<bool>(
-                            context: context,
-                            builder: (BuildContext context) => AlertDialog(
-                              title: const Text('Remove download?'),
-                              content: const Text(
-                                'This deletes the partially downloaded '
-                                'files. You can start the torrent again '
-                                'later.',
-                              ),
-                              actions: <Widget>[
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.of(context).pop(false),
-                                  child: const Text('Cancel'),
-                                ),
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.of(context).pop(true),
-                                  child: const Text('Remove'),
-                                ),
-                              ],
-                            ),
-                          );
-                          if (remove == true) onRemove();
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.delete_outline_rounded,
-                            size: 20,
-                            color: secondaryText,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: p.fraction,
-                      minHeight: 4,
-                      backgroundColor: secondaryText.withValues(alpha: 0.25),
-                      valueColor: AlwaysStoppedAnimation<Color>(accent),
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    p.complete
-                        ? '100% · ${session.result.sizeLabel}'
-                        : '${p.percentLabel} · ${p.speedLabel} · ${p.peers} peers',
-                    style: TextStyle(color: secondaryText, fontSize: 12),
+                  InkWell(
+                    onTap: p.complete ? null : (p.paused ? onResume : onPause),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        p.paused
+                            ? Icons.play_arrow_rounded
+                            : Icons.pause_rounded,
+                        size: 20,
+                        color: p.complete ? secondaryText : accent,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () async {
+                      final bool? remove = await showDialog<bool>(
+                        context: context,
+                        builder: (BuildContext context) => AlertDialog(
+                          title: const Text('Remove download?'),
+                          content: const Text(
+                            'This deletes the partially downloaded '
+                            'files. You can start the torrent again '
+                            'later.',
+                          ),
+                          actions: <Widget>[
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(false),
+                              child: const Text('Cancel'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(true),
+                              child: const Text('Remove'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (remove == true) onRemove();
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 20,
+                        color: secondaryText,
+                      ),
+                    ),
                   ),
                 ],
-              );
-            },
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: p.fraction,
+                  minHeight: 4,
+                  backgroundColor: secondaryText.withValues(alpha: 0.25),
+                  valueColor: AlwaysStoppedAnimation<Color>(accent),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                p.complete
+                    ? '100% · ${session.result.sizeLabel}'
+                    : '${p.percentLabel} · ${p.speedLabel} · '
+                          '${p.peers} connected · ${p.peersFound} found',
+                style: TextStyle(color: secondaryText, fontSize: 12),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

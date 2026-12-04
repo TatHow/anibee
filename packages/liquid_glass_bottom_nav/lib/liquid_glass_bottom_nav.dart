@@ -150,7 +150,7 @@ class LiquidGlassNavBar extends StatefulWidget {
   final double insets;
 
   /// Corner radius of the floating capsule. Defaults to 34.0, which — at the
-  /// fixed 63px bar height — renders as a full stadium/pill shape. Lower
+  /// fixed 56px bar height (AniBee patch 0.2.37: was 63) — renders as a full stadium/pill shape. Lower
   /// values produce a squarer capsule; the active tab bubble follows the same
   /// radius so its shape always matches the capsule around it.
   ///
@@ -180,8 +180,8 @@ class LiquidGlassNavBar extends StatefulWidget {
 
   /// Vertical space the floating nav occupies above the system bottom inset.
   /// Tab screens with scrollable content should add this as bottom padding.
-  /// Composition: pill height 63 + bottom margin 16 + 12px breathing buffer = 91.0.
-  static const double contentBottomInset = 91.0;
+  /// Composition: pill height 56 + bottom margin 16 + 12px breathing buffer = 84.0.
+  static const double contentBottomInset = 84.0;
 
   const LiquidGlassNavBar({
     super.key,
@@ -382,7 +382,7 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
               ),
             ),
             SizedBox(
-              height: 63,
+              height: 56,
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final itemWidth = constraints.maxWidth / widget.items.length;
@@ -466,18 +466,18 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                           builder: (context) {
                             // Normal state: Original stadium pill capsule
                             final normalWidth = itemWidth - 8;
-                            // Build 109: 58 -> 53, so the resting bubble
-                            // keeps its 5 px inset in the 63 px pill.
-                            const normalHeight = 53.0; // Taller, closer to the edges
-                            const normalTop = (63.0 - normalHeight) / 2;
+                            // AniBee patch 0.2.37: bar 63 -> 56, bubble
+                            // 53 -> 46, keeping the 5 px inset.
+                            const normalHeight = 46.0;
+                            const normalTop = (56.0 - normalHeight) / 2;
                             final normalLeft = displayIndex * itemWidth + 4.0;
 
                             // Held state: Enlarged capsule (maintains horizontal pill shape)
                             final heldWidth = itemWidth + 16.0;
-                            // Build 109: 80 -> 75, so it still overlaps the
-                            // 63px container by 6 px top and bottom.
-                            const heldHeight = 75.0; // Overlaps top and bottom of 63px container
-                            const heldTop = (63.0 - heldHeight) / 2;
+                            // AniBee patch 0.2.37: held bubble 75 -> 68,
+                            // still overlapping the 56px container by 6 px.
+                            const heldHeight = 68.0;
+                            const heldTop = (56.0 - heldHeight) / 2;
                             
                             // Track exact finger position clamped within the bar bounds
                             final exactCenterX = _dragX?.clamp(0.0, constraints.maxWidth) 
@@ -590,7 +590,7 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                             final color = isActive ? activeColor : inactiveColor;
                             return SizedBox(
                               width: itemWidth,
-                              height: 63,
+                              height: 56,
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [

@@ -369,6 +369,18 @@ class SettingsStore extends ChangeNotifier {
   Map<String, String> downloadStatus = <String, String>{};
   Map<String, double> downloadProgress = <String, double>{};
 
+  /// Live download telemetry (0.2.37): current speed (bytes/sec)
+  /// and downloaded/total bytes for in-progress downloads, fed by
+  /// DownloadService alongside each progress update so the
+  /// Downloads cards can show "12.4 MB/s • 180 MB / 420 MB".
+  /// In-memory only — meaningless after a restart, never persisted.
+  Map<String, double> downloadSpeedBps = <String, double>{};
+  Map<String, int> downloadBytesDone = <String, int>{};
+  Map<String, int> downloadBytesTotal = <String, int>{};
+
+  /// Connected peers for torrent downloads (0.2.37).
+  Map<String, int> downloadPeers = <String, int>{};
+
   // --- Debrid (M2: keys in secure storage; verified with a real
   /// API call on save — "Connected" means the key actually works.)
   String? torboxApiKey;
@@ -571,8 +583,7 @@ class SettingsStore extends ChangeNotifier {
     savedIds = _prefs.getStringList('saved_ids')?.toSet() ?? <String>{};
     removedFromLists =
         _prefs.getStringList('removed_lists')?.toSet() ?? <String>{};
-    recentSearches =
-        _prefs.getStringList('recent_searches') ?? <String>[];
+    recentSearches = _prefs.getStringList('recent_searches') ?? <String>[];
     final String? progressJson = _prefs.getString('progress_eps');
     if (progressJson != null) {
       final Map<String, dynamic> decoded =
@@ -601,8 +612,7 @@ class SettingsStore extends ChangeNotifier {
             jsonDecode(syncedJson) as Map<String, dynamic>;
         syncedAnime = <String, Anime>{};
         for (final MapEntry<String, dynamic> e in decoded.entries) {
-          final Anime? anime =
-              Anime.fromJson(e.value as Map<String, dynamic>);
+          final Anime? anime = Anime.fromJson(e.value as Map<String, dynamic>);
           if (anime != null) syncedAnime[e.key] = anime;
         }
       } catch (_) {
@@ -695,9 +705,8 @@ class SettingsStore extends ChangeNotifier {
         if (!sources.any((ProviderSource s) => s.preferred)) {
           sources = sources
               .map(
-                (ProviderSource s) => s.copyWith(
-                  preferred: s.name == preferredServer,
-                ),
+                (ProviderSource s) =>
+                    s.copyWith(preferred: s.name == preferredServer),
               )
               .toList();
         }
@@ -943,10 +952,7 @@ class SettingsStore extends ChangeNotifier {
     );
     recentSearches.insert(0, t);
     if (recentSearches.length > kMaxRecentSearches) {
-      recentSearches.removeRange(
-        kMaxRecentSearches,
-        recentSearches.length,
-      );
+      recentSearches.removeRange(kMaxRecentSearches, recentSearches.length);
     }
     await _prefs.setStringList('recent_searches', recentSearches);
     notifyListeners();
@@ -1022,9 +1028,7 @@ class SettingsStore extends ChangeNotifier {
     await _prefs.setString(
       'synced_anime',
       jsonEncode(
-        syncedAnime.map(
-          (String k, Anime v) => MapEntry(k, v.toJson()),
-        ),
+        syncedAnime.map((String k, Anime v) => MapEntry(k, v.toJson())),
       ),
     );
     notifyListeners();
@@ -1247,13 +1251,31 @@ class SettingsStore extends ChangeNotifier {
     if (status == 'downloaded') {
       downloadProgress[key] = 1.0;
     }
+    if (status != 'downloading') {
+      // No live speed once a download stops moving.
+      downloadSpeedBps.remove(key);
+      downloadPeers.remove(key);
+    }
     await _prefs.setString('download_status', jsonEncode(downloadStatus));
     await _prefs.setString('download_progress', jsonEncode(downloadProgress));
     notifyListeners();
   }
 
-  Future<void> setDownloadProgress(String key, double progress) async {
+  Future<void> setDownloadProgress(
+    String key,
+    double progress, {
+    double? speedBps,
+    int? bytesDone,
+    int? bytesTotal,
+    int? peers,
+  }) async {
     downloadProgress[key] = progress;
+    if (speedBps != null) downloadSpeedBps[key] = speedBps;
+    if (bytesDone != null) downloadBytesDone[key] = bytesDone;
+    if (bytesTotal != null && bytesTotal > 0) {
+      downloadBytesTotal[key] = bytesTotal;
+    }
+    if (peers != null) downloadPeers[key] = peers;
     await _prefs.setString('download_progress', jsonEncode(downloadProgress));
     notifyListeners();
   }
@@ -1261,6 +1283,10 @@ class SettingsStore extends ChangeNotifier {
   Future<void> removeDownload(String key) async {
     downloadStatus.remove(key);
     downloadProgress.remove(key);
+    downloadSpeedBps.remove(key);
+    downloadBytesDone.remove(key);
+    downloadBytesTotal.remove(key);
+    downloadPeers.remove(key);
     await _prefs.setString('download_status', jsonEncode(downloadStatus));
     await _prefs.setString('download_progress', jsonEncode(downloadProgress));
     notifyListeners();
@@ -1394,8 +1420,7 @@ class SettingsStore extends ChangeNotifier {
   /// legacy raw-id key second (entries saved before 0.2.18 used
   /// the raw anime.id).
   bool isSaved(Anime anime) {
-    return savedIds.contains(keyFor(anime)) ||
-        savedIds.contains(anime.id);
+    return savedIds.contains(keyFor(anime)) || savedIds.contains(anime.id);
   }
 
   Future<void> toggleSaved(Anime anime) async {
@@ -1441,8 +1466,7 @@ class SettingsStore extends ChangeNotifier {
   /// until it is listed again.
   String? statusOf(Anime anime) {
     final String key = keyFor(anime);
-    if (removedFromLists.contains(key) ||
-        removedFromLists.contains(anime.id)) {
+    if (removedFromLists.contains(key) || removedFromLists.contains(anime.id)) {
       return null;
     }
     final String? explicit = listStatus[key] ?? listStatus[anime.id];
@@ -1467,10 +1491,7 @@ class SettingsStore extends ChangeNotifier {
   }
 
   Future<void> _saveRemovedLists() async {
-    await _prefs.setStringList(
-      'removed_lists',
-      removedFromLists.toList(),
-    );
+    await _prefs.setStringList('removed_lists', removedFromLists.toList());
   }
 
   /// Move an anime to a Collection list ('watching' | 'finished' |
@@ -1532,9 +1553,7 @@ class SettingsStore extends ChangeNotifier {
   Future<void> restoreFromBackup(Map<String, dynamic> data) async {
     final Map<String, dynamic> lists =
         data['lists'] as Map<String, dynamic>? ?? <String, dynamic>{};
-    listStatus = lists.map(
-      (String k, dynamic v) => MapEntry(k, v as String),
-    );
+    listStatus = lists.map((String k, dynamic v) => MapEntry(k, v as String));
     await _saveListStatus();
     // 0.2.18: explicit removals travel with the backup, so a
     // restored title stays out of every list until re-listed.
@@ -1563,20 +1582,17 @@ class SettingsStore extends ChangeNotifier {
     );
     await _prefs.setString('resume_seconds', jsonEncode(resumeSeconds));
     final Map<String, dynamic> durations =
-        data['resumeDurations'] as Map<String, dynamic>?
-        ?? <String, dynamic>{};
+        data['resumeDurations'] as Map<String, dynamic>? ?? <String, dynamic>{};
     resumeDurations = durations.map(
       (String k, dynamic v) => MapEntry(k, (v as num).toDouble()),
     );
     await _prefs.setString('resume_durations', jsonEncode(resumeDurations));
-    completedEpisodes = (data['completedEpisodes'] as List<dynamic>?)
+    completedEpisodes =
+        (data['completedEpisodes'] as List<dynamic>?)
             ?.map((dynamic e) => e.toString())
             .toSet() ??
         <String>{};
-    await _prefs.setStringList(
-      'completed_eps',
-      completedEpisodes.toList(),
-    );
+    await _prefs.setStringList('completed_eps', completedEpisodes.toList());
     final Map<String, dynamic> synced =
         data['syncedAnime'] as Map<String, dynamic>? ?? <String, dynamic>{};
     syncedAnime = <String, Anime>{};
@@ -1657,8 +1673,9 @@ class SettingsStore extends ChangeNotifier {
       await _save('autoplay_next', autoplayNext);
     }
     if (settings['autoplayCountdownSeconds'] is num) {
-      autoplayCountdownSeconds =
-          (settings['autoplayCountdownSeconds'] as num).toInt().clamp(3, 10);
+      autoplayCountdownSeconds = (settings['autoplayCountdownSeconds'] as num)
+          .toInt()
+          .clamp(3, 10);
       await _save('autoplay_countdown', autoplayCountdownSeconds);
     }
     if (settings['airingNotifications'] is bool) {

@@ -291,10 +291,14 @@ class _AppShellState extends State<AppShell> {
           // Covers both nav styles and all 5 tabs — the pill is the
           // only thing hidden, tab state is untouched.
           if (MediaQuery.of(context).viewInsets.bottom <= 0)
+            // 0.2.37: pill smaller from all four sides (user ask) —
+            // side insets 16 -> 28, bottom 20 -> 22, height 63 -> 56
+            // (glass_nav.dart). Positioned still talks directly to
+            // the Stack.
             Positioned(
-              left: 16,
-              right: 16,
-              bottom: 20,
+              left: 28,
+              right: 28,
+              bottom: 22,
               // ListenableBuilder so the pill restyles the moment the
               // Navigation Style is tapped in Settings.
               child: ListenableBuilder(

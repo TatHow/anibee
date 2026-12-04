@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anibee/services/torrent_service.dart';
+import 'package:anibee/settings_store.dart';
 import 'package:dtorrent_task_v2/dtorrent_task_v2.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// 0.2.36: torrent service — file picking, partial-download
 /// bookkeeping, progress labels, and (live-engine) start/stop of a
@@ -14,6 +17,17 @@ import 'package:flutter_test/flutter_test.dart';
 /// blocked on this VM — so phone testing must confirm real peers
 /// connect.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+          (MethodCall call) async => null,
+        );
+  });
+
   late Directory tmp;
   late TorrentService service;
 
@@ -33,10 +47,10 @@ void main() {
       final Directory src = Directory('${tmp.path}/src');
       await src.create();
       await File('${src.path}/subs.srt').writeAsString('subs');
-      await File('${src.path}/small.mp4').writeAsBytes(List<int>.filled(100, 1));
-      await File(
-        '${src.path}/episode.mkv',
-      ).writeAsBytes(List<int>.filled(5000, 2));
+      await File('${src.path}/small.mp4')
+          .writeAsBytes(List<int>.filled(100, 1));
+      await File('${src.path}/episode.mkv')
+          .writeAsBytes(List<int>.filled(5000, 2));
       final TorrentModel model = await TorrentCreator.createTorrent(
         src.path,
         TorrentCreationOptions(),
@@ -65,9 +79,7 @@ void main() {
       required int fileSize,
       required int have,
     }) async {
-      final Directory dir = Directory(
-        '${tmp.path}/downloads/torrents/$hash',
-      );
+      final Directory dir = Directory('${tmp.path}/downloads/torrents/$hash');
       await dir.create(recursive: true);
       await File('${dir.path}/session.json').writeAsString(
         jsonEncode(<String, dynamic>{
@@ -78,9 +90,8 @@ void main() {
           'fileSize': fileSize,
         }),
       );
-      await File(
-        '${dir.path}/$fileName',
-      ).writeAsBytes(List<int>.filled(have, 0));
+      await File('${dir.path}/$fileName')
+          .writeAsBytes(List<int>.filled(have, 0));
     }
 
     test('partialFor reads the session file + on-disk bytes', () async {
@@ -117,6 +128,34 @@ void main() {
       expect(await service.isDownloaded('nope'), isFalse);
       expect(await service.localFileUrl('nope'), isNull);
     });
+
+    test(
+      'removeTorrentDownload deletes files + Downloads entry (0.2.37)',
+      () async {
+        await writePartial(
+          hash: 'feed42',
+          fileName: 'movie.mkv',
+          fileSize: 2000,
+          have: 2000,
+        );
+        final SettingsStore store = await SettingsStore.load();
+        final String key = TorrentService.storeKeyFor('feed42');
+        expect(key, 'torrent:feed42');
+        await store.setDownloadRecord(key, <String, dynamic>{
+          'kind': 'torrent',
+          'title': 'Test Movie',
+          'infoHash': 'feed42',
+        });
+        await store.setDownloadStatus(key, 'downloaded');
+        await service.removeTorrentDownload('feed42', store);
+        expect(store.downloadStatus.containsKey(key), isFalse);
+        expect(store.downloadRecordFor(key), isNull);
+        expect(
+          await Directory('${tmp.path}/downloads/torrents/feed42').exists(),
+          isFalse,
+        );
+      },
+    );
 
     test('removeDownload deletes the directory', () async {
       await writePartial(
@@ -171,59 +210,55 @@ void main() {
   });
 
   group('live engine (no peers)', () {
-    test(
-      'a real task starts and stops without crashing',
-      () async {
-        // Tiny single-file torrent, no trackers, no peers: start()
-        // must return (it announces to nothing) and stop() must end
-        // it. The brief's UPnP/LSD hazards are exactly what this
-        // guards — a hang here fails the test on timeout.
-        final File f = File('${tmp.path}/tiny.mp4');
-        await f.writeAsBytes(List<int>.filled(1024, 7));
-        final TorrentModel model = await TorrentCreator.createTorrent(
-          f.path,
-          TorrentCreationOptions(),
-        );
-        final TorrentService live = TorrentService(
-          baseDirOverride: Directory('${tmp.path}/live'),
-        );
-        addTearDown(live.dispose);
-        // Drive the private start path through the public API is
-        // impossible without a search result + .torrent bytes, so
-        // this test constructs the task directly with the same
-        // call the service makes, inside the same guard.
-        final TorrentTask task = TorrentTask.newTask(
-          model,
-          '${tmp.path}/live/torrents/${model.infoHash}',
-          true,
-          null,
-          null,
-          SequentialConfig.forVideoStreaming(),
-        );
-        Object? zoneError;
-        await runZonedGuarded<Future<void>>(
-          () async {
-            await task.start().timeout(const Duration(seconds: 30));
-          },
-          (Object error, StackTrace stack) {
-            zoneError ??= error;
-          },
-        );
-        // start() returned and the task is alive: the guard caught
-        // whatever the engine threw into the zone instead of
-        // crashing. On THIS VM the engine's UDP send is blocked by
-        // the sandbox (SocketException "Operation not permitted"),
-        // so a zone error here is environmental, not a crash —
-        // the task still started and stops cleanly below. On the
-        // phone (UDP allowed) there is no such error. Real peer
-        // discovery is therefore NOT proven by this test.
-        if (zoneError != null) {
-          expect(zoneError, isA<SocketException>());
-        }
-        expect(task.connectedPeersNumber, 0);
-        await task.stop().timeout(const Duration(seconds: 10));
-      },
-      timeout: const Timeout(Duration(seconds: 60)),
-    );
+    test('a real task starts and stops without crashing', () async {
+      // Tiny single-file torrent, no trackers, no peers: start()
+      // must return (it announces to nothing) and stop() must end
+      // it. The brief's UPnP/LSD hazards are exactly what this
+      // guards — a hang here fails the test on timeout.
+      final File f = File('${tmp.path}/tiny.mp4');
+      await f.writeAsBytes(List<int>.filled(1024, 7));
+      final TorrentModel model = await TorrentCreator.createTorrent(
+        f.path,
+        TorrentCreationOptions(),
+      );
+      final TorrentService live = TorrentService(
+        baseDirOverride: Directory('${tmp.path}/live'),
+      );
+      addTearDown(live.dispose);
+      // Drive the private start path through the public API is
+      // impossible without a search result + .torrent bytes, so
+      // this test constructs the task directly with the same
+      // call the service makes, inside the same guard.
+      final TorrentTask task = TorrentTask.newTask(
+        model,
+        '${tmp.path}/live/torrents/${model.infoHash}',
+        true,
+        null,
+        null,
+        SequentialConfig.forVideoStreaming(),
+      );
+      Object? zoneError;
+      await runZonedGuarded<Future<void>>(
+        () async {
+          await task.start().timeout(const Duration(seconds: 30));
+        },
+        (Object error, StackTrace stack) {
+          zoneError ??= error;
+        },
+      );
+      // start() returned and the task is alive: the guard caught
+      // whatever the engine threw into the zone instead of
+      // crashing. On THIS VM the engine's UDP send is blocked by
+      // the sandbox (SocketException "Operation not permitted"),
+      // so a zone error here is environmental, not a crash —
+      // the task still started and stops cleanly below. On the
+      // phone (UDP allowed) there is no such error. Real peer
+      // discovery is therefore NOT proven by this test.
+      if (zoneError != null) {
+        expect(zoneError, isA<SocketException>());
+      }
+      expect(task.connectedPeersNumber, 0);
+      await task.stop().timeout(const Duration(seconds: 10));
+    }, timeout: const Timeout(Duration(seconds: 60)));
   });
 }

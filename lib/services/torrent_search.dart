@@ -107,7 +107,28 @@ class TorrentSearchService {
 
   final http.Client _client;
 
-  static const String _ua = 'AniBee/0.2.36';
+  static const String _ua = 'AniBee/0.2.37';
+
+  /// Trackers baked into magnets we build ourselves (0.2.37). A
+  /// magnet without trackers can only find peers via DHT — when
+  /// the .torrent fetch fails and the magnet is the fallback, it
+  /// must carry the same HTTP trackers the engine announces to
+  /// (Nyaa's own + verified public HTTP trackers; see
+  /// TorrentService.extraHttpTrackers).
+  static const List<String> magnetTrackers = <String>[
+    'http://nyaa.tracker.wf:7777/announce',
+    'http://tracker.opentrackr.org:1337/announce',
+    'http://open.tracker.cl:1337/announce',
+    'http://tracker.dler.org:6969/announce',
+    'https://tracker.zhuqiy.com:443/announce',
+    'udp://open.stealth.si:80/announce',
+    'udp://tracker.opentrackr.org:1337/announce',
+    'udp://exodus.desync.com:6969/announce',
+    'udp://tracker.torrent.eu.org:451/announce',
+  ];
+
+  static String _trackerParams() =>
+      magnetTrackers.map((String t) => '&tr=${Uri.encodeComponent(t)}').join();
 
   /// Search both sources for one episode of a series. [titles] is
   /// tried in order (English first, then Romaji) — the first title
@@ -137,11 +158,7 @@ class TorrentSearchService {
       final List<TorrentResult> flagged = matched
           .map(
             (TorrentResult r) => r.copyWith(
-              isBatch: matchEpisode(
-                r.title,
-                episode,
-                season: season,
-              ).isBatch,
+              isBatch: matchEpisode(r.title, episode, season: season).isBatch,
             ),
           )
           .toList();
@@ -150,7 +167,10 @@ class TorrentSearchService {
         return TorrentSearchOutcome(results: kept, errors: _dedupe(errors));
       }
     }
-    return TorrentSearchOutcome(results: const <TorrentResult>[], errors: _dedupe(errors));
+    return TorrentSearchOutcome(
+      results: const <TorrentResult>[],
+      errors: _dedupe(errors),
+    );
   }
 
   /// Search both sources for a movie, by title only (no episode
@@ -176,14 +196,16 @@ class TorrentSearchService {
         return TorrentSearchOutcome(results: kept, errors: _dedupe(errors));
       }
     }
-    return TorrentSearchOutcome(results: const <TorrentResult>[], errors: _dedupe(errors));
+    return TorrentSearchOutcome(
+      results: const <TorrentResult>[],
+      errors: _dedupe(errors),
+    );
   }
 
   /// Drop duplicate per-source errors (the title-variant fallback
   /// re-queries a failing source; the same message twice must not
   /// look like two sources down).
-  static List<String> _dedupe(List<String> errors) =>
-      errors.toSet().toList();
+  static List<String> _dedupe(List<String> errors) => errors.toSet().toList();
 
   /// Query both sources with one query string and merge the raw
   /// (unmatched) results. Source failures are recorded, never thrown.
@@ -194,10 +216,7 @@ class TorrentSearchService {
     final List<TorrentResult> all = <TorrentResult>[];
     final List<TorrentResult> nyaa = await searchNyaaRaw(query, errors);
     all.addAll(nyaa);
-    final List<TorrentResult> tosho = await searchAnimeToshoRaw(
-      query,
-      errors,
-    );
+    final List<TorrentResult> tosho = await searchAnimeToshoRaw(query, errors);
     all.addAll(tosho);
     return TorrentSearchOutcome(results: all, errors: errors);
   }
@@ -209,9 +228,7 @@ class TorrentSearchService {
     List<String> errors,
   ) async {
     final String q = Uri.encodeComponent(query);
-    final Uri uri = Uri.parse(
-      'https://nyaa.si/?page=rss&q=$q&c=1_2&f=0',
-    );
+    final Uri uri = Uri.parse('https://nyaa.si/?page=rss&q=$q&c=1_2&f=0');
     try {
       final http.Response resp = await _client
           .get(uri, headers: <String, String>{'User-Agent': _ua})
@@ -238,8 +255,7 @@ class TorrentSearchService {
       if (title == null || hash == null || hash.isEmpty) continue;
       final String cleanTitle = _unescape(title);
       final int seeders = int.tryParse(_tag(body, 'nyaa:seeders') ?? '') ?? 0;
-      final int leechers =
-          int.tryParse(_tag(body, 'nyaa:leechers') ?? '') ?? 0;
+      final int leechers = int.tryParse(_tag(body, 'nyaa:leechers') ?? '') ?? 0;
       final int downloads =
           int.tryParse(_tag(body, 'nyaa:downloads') ?? '') ?? 0;
       final String? link = _tag(body, 'link');
@@ -252,7 +268,8 @@ class TorrentSearchService {
           title: cleanTitle,
           infoHash: infoHashToHex(hash),
           magnet:
-              'magnet:?xt=urn:btih:${hash.toLowerCase()}&dn=${Uri.encodeComponent(cleanTitle)}',
+              'magnet:?xt=urn:btih:${hash.toLowerCase()}'
+              '&dn=${Uri.encodeComponent(cleanTitle)}${_trackerParams()}',
           torrentUrl: link != null && link.isNotEmpty ? link : null,
           seeders: seeders,
           leechers: leechers,
@@ -309,9 +326,8 @@ class TorrentSearchService {
       String? magnet;
       if (magnetRaw != null && magnetRaw.isNotEmpty) {
         magnet = _unescape(magnetRaw);
-        final RegExpMatch? m = RegExp(
-          r'xt=urn:btih:([A-Za-z0-9]+)',
-        ).firstMatch(magnet);
+        final RegExpMatch? m = RegExp(r'xt=urn:btih:([A-Za-z0-9]+)')
+            .firstMatch(magnet);
         if (m != null) hash = infoHashToHex(m.group(1)!);
       }
       // No magnet and no .torrent link = nothing to download with.
@@ -320,7 +336,7 @@ class TorrentSearchService {
       // id is in the URL); the hash comes from the file itself at
       // start time. Use the URL's id as a stand-in key.
       hash ??= _hashFromTorrentUrl(torrentUrl!);
-      magnet ??= 'magnet:?xt=urn:btih:$hash';
+      magnet ??= 'magnet:?xt=urn:btih:$hash${_trackerParams()}';
       int seeders = 0;
       int leechers = 0;
       final Element? seedSpan = entry.querySelector('span[title^="Seeders:"]');
@@ -338,9 +354,8 @@ class TorrentSearchService {
       final Element? sizeEl = entry.querySelector('div.size');
       final String? sizeTitle = sizeEl?.attributes['title'];
       if (sizeTitle != null) {
-        final RegExpMatch? m = RegExp(r'([\d,]+)\s*bytes').firstMatch(
-          sizeTitle,
-        );
+        final RegExpMatch? m = RegExp(r'([\d,]+)\s*bytes')
+            .firstMatch(sizeTitle);
         if (m != null) {
           sizeBytes = int.tryParse(m.group(1)!.replaceAll(',', '')) ?? 0;
         }
@@ -443,8 +458,18 @@ class TorrentSearchService {
       return HttpDate.parse(raw);
     } catch (_) {}
     const List<String> months = <String>[
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     final RegExpMatch? m = RegExp(
       r'(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) '
@@ -475,10 +500,12 @@ class TorrentSearchService {
     if (m == null) return null;
     // Strip CDATA wrappers (replaceAll does NOT substitute $1 — the
     // group reference is literal there, so use replaceAllMapped).
-    return m.group(1)!.replaceAllMapped(
-      RegExp(r'<!\[CDATA\[(.*?)\]\]>'),
-      (Match c) => c.group(1) ?? '',
-    );
+    return m
+        .group(1)!
+        .replaceAllMapped(
+          RegExp(r'<!\[CDATA\[(.*?)\]\]>'),
+          (Match c) => c.group(1) ?? '',
+        );
   }
 
   static String _unescape(String s) {

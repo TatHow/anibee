@@ -67,6 +67,11 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _connecting = false;
   Timer? _connectTimer;
 
+  /// Two-tab Detail layout (0.2.37, design approved by the user):
+  /// 0 = Online Streaming (sources/seasons/episodes),
+  /// 1 = Torrent Stream (Nyaa/AnimeTosho rows + session card).
+  int _detailTab = 0;
+
   /// Season chain (0.2.8): AniList SEQUEL/PREQUEL relations. Empty =
   /// single season → no selector is shown.
   List<SeasonInfo> _seasons = <SeasonInfo>[];
@@ -232,11 +237,8 @@ class _DetailScreenState extends State<DetailScreen> {
     final int? anilistId =
         _anime.anilistId ?? await _services.anilist.resolveId(_anime.title);
     if (anilistId == null) return;
-    final List<KitsuEpisodeMeta> metas =
-        await _services.kitsuEpisodes.fetchForAnilistId(
-      anilistId,
-      episodeCount: _anime.episodeCount,
-    );
+    final List<KitsuEpisodeMeta> metas = await _services.kitsuEpisodes
+        .fetchForAnilistId(anilistId, episodeCount: _anime.episodeCount);
     if (!mounted || metas.isEmpty) return;
     if (_anime.anilistId != null && _anime.anilistId != anilistId) return;
     final Map<int, KitsuEpisodeMeta> byNumber = <int, KitsuEpisodeMeta>{
@@ -561,13 +563,65 @@ class _DetailScreenState extends State<DetailScreen> {
     _torrentMode = false;
   }
 
-  /// Start the torrent engine with a progress dialog (status text +
-  /// Cancel). Returns the session, or null when the start failed or
-  /// the user cancelled — the caller shows the error state, never a
-  /// blank player.
+  /// Download a torrent to keep (0.2.37): same connecting dialog
+  /// as Play; once peers connect the download continues in the
+  /// background and lives in the Downloads tab (progress, speed,
+  /// peers, pause/resume/delete there). Already-downloaded files
+  /// just point at the Downloads tab.
+  Future<void> _downloadTorrent(TorrentResult result, int? episode) async {
+    if (_episodes.isEmpty) return;
+    final Episode initial = episode == null
+        ? _episodes.first
+        : _episodes.firstWhere(
+            (Episode e) => e.number == episode,
+            orElse: () => _episodes.first,
+          );
+    final TorrentSession? session = await _torrentWithDialog(
+      result,
+      initial,
+      (void Function(String) onStatus) => _services.torrents.startDownload(
+        result,
+        meta: TorrentDownloadMeta(
+          animeTitle: _anime.title,
+          posterUrl: _anime.posterUrl,
+          episodeNumber: _anime.isMovie ? null : initial.number,
+          animeId: _anime.id,
+          anilistId: _anime.anilistId,
+        ),
+        store: _store,
+        onStatus: onStatus,
+      ),
+    );
+    if (session != null && mounted) {
+      TopNotification.show(
+        context,
+        session.progress.value.complete
+            ? 'Already downloaded — see Downloads tab'
+            : 'Downloading — see Downloads tab',
+      );
+    }
+  }
+
   Future<TorrentSession?> _startTorrentWithDialog(
     TorrentResult result,
     Episode episode,
+  ) {
+    return _torrentWithDialog(
+      result,
+      episode,
+      (void Function(String) onStatus) =>
+          _services.torrents.startStreaming(result, onStatus: onStatus),
+    );
+  }
+
+  /// Run a torrent start (stream or download) behind a progress
+  /// dialog (status text + Cancel). Returns the session, or null
+  /// when the start failed or the user cancelled — the error is
+  /// shown here, never a blank player or a silent spin.
+  Future<TorrentSession?> _torrentWithDialog(
+    TorrentResult result,
+    Episode episode,
+    Future<TorrentSession> Function(void Function(String) onStatus) starter,
   ) async {
     bool cancelled = false;
     bool dialogOpen = true;
@@ -575,22 +629,19 @@ class _DetailScreenState extends State<DetailScreen> {
     final ValueNotifier<String> status = ValueNotifier<String>(
       'Getting torrent file…',
     );
-    final Future<TorrentSession?> work = _services.torrents
-        .startStreaming(
-          result,
-          onStatus: (String s) {
-            if (!cancelled) status.value = s;
-          },
-        )
-        .then<TorrentSession?>((TorrentSession s) => s)
-        .catchError((Object e) {
-          if (cancelled) return null;
-          if (e is TorrentException) {
-            failure = e.message;
-            status.value = e.message;
-          }
-          return null;
-        });
+    final Future<TorrentSession?> work =
+        starter((String s) {
+              if (!cancelled) status.value = s;
+            })
+            .then<TorrentSession?>((TorrentSession s) => s)
+            .catchError((Object e) {
+              if (cancelled) return null;
+              if (e is TorrentException) {
+                failure = e.message;
+                status.value = e.message;
+              }
+              return null;
+            });
     // Close the dialog the moment the work finishes.
     unawaited(
       work.then((_) {
@@ -1050,20 +1101,103 @@ class _DetailScreenState extends State<DetailScreen> {
                   accent: accent,
                 ),
               ),
-              // Server row (Anilili style, above the episodes list):
-              // compact dropdown + SUB/DUB pill + connection status.
+              // Two-tab layout (0.2.37, design approved): Online
+              // Streaming | Torrent Stream, side by side below the
+              // synopsis. Banner/title/PLAY/genres/synopsis stay
+              // fixed above; only the tab content swaps.
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
-                child: Row(
-                  children: <Widget>[
-                    InkWell(
-                      onTap: _showServerSheet,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      for (int tab = 0; tab < 2; tab++)
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => setState(() => _detailTab = tab),
+                            borderRadius: BorderRadius.circular(11),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              decoration: BoxDecoration(
+                                color: _detailTab == tab
+                                    ? accent
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              child: Text(
+                                tab == 0
+                                    ? 'Online Streaming'
+                                    : 'Torrent Stream',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: _detailTab == tab
+                                      ? Colors.white
+                                      : secondaryText,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_detailTab == 0) ...<Widget>[
+                // Server row (Anilili style, above the episodes list):
+                // compact dropdown + SUB/DUB pill + connection status.
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                  child: Row(
+                    children: <Widget>[
+                      InkWell(
+                        onTap: _showServerSheet,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? AppTheme.cardDark
+                                : AppTheme.cardLight,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              ReiconIcon(
+                                Reicon.outline.download,
+                                size: 18,
+                                color: accent,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _store.preferredServer,
+                                style: TextStyle(
+                                  color: primaryText,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              ReiconIcon(
+                                Reicon.outline.chevronDown,
+                                size: 16,
+                                color: secondaryText,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
                         decoration: BoxDecoration(
                           color: isDark
                               ? AppTheme.cardDark
@@ -1073,227 +1207,198 @@ class _DetailScreenState extends State<DetailScreen> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            ReiconIcon(
-                              Reicon.outline.download,
-                              size: 18,
-                              color: accent,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              _store.preferredServer,
-                              style: TextStyle(
-                                color: primaryText,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
+                            for (final String v in <String>['Sub', 'Dub'])
+                              InkWell(
+                                onTap: () => setState(() => _subDub = v),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _subDub == v
+                                        ? accent
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    v.toUpperCase(),
+                                    style: TextStyle(
+                                      color: _subDub == v
+                                          ? Colors.white
+                                          : secondaryText,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 6),
-                            ReiconIcon(
-                              Reicon.outline.chevronDown,
-                              size: 16,
-                              color: secondaryText,
-                            ),
                           ],
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      decoration: BoxDecoration(
-                        color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          for (final String v in <String>['Sub', 'Dub'])
-                            InkWell(
-                              onTap: () => setState(() => _subDub = v),
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _subDub == v
-                                      ? accent
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  v.toUpperCase(),
-                                  style: TextStyle(
-                                    color: _subDub == v
-                                        ? Colors.white
-                                        : secondaryText,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _connecting
-                          ? Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: accent,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    'Reconnecting ${_store.preferredServer}...',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: secondaryText,
-                                      fontSize: 12,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _connecting
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: accent,
                                     ),
                                   ),
-                                ),
-                              ],
-                            )
-                          : Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Icon(
-                                  Icons.check_circle_rounded,
-                                  size: 16,
-                                  color: AppTheme.success,
-                                ),
-                                const SizedBox(width: 6),
-                                // 0.2.17: same as the Reconnecting
-                                // branch above — the bare Text
-                                // overflowed the row on narrow
-                                // screens (wide test font).
-                                Flexible(
-                                  child: Text(
-                                    'Connected',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: secondaryText,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-              // Season selector (0.2.8): only when the anime has
-              // more than one season (AniList SEQUEL/PREQUEL chain).
-              // Switching loads that season's own entry and its
-              // episodes through the existing path.
-              if (_seasons.length > 1)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Text(
-                            'SEASON',
-                            style: TextStyle(
-                              color: secondaryText,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          if (_selectingSeason) ...<Widget>[
-                            const SizedBox(width: 8),
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: <Widget>[
-                            for (int i = 0; i < _seasons.length; i++)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: InkWell(
-                                  onTap: () => _selectSeason(_seasons[i]),
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 9,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: _seasons[i].id == _anime.anilistId
-                                          ? accent
-                                          : (isDark
-                                                ? AppTheme.cardDark
-                                                : AppTheme.cardLight),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
                                     child: Text(
-                                      'Season ${i + 1}',
+                                      'Reconnecting ${_store.preferredServer}...',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        color:
-                                            _seasons[i].id == _anime.anilistId
-                                            ? Colors.white
-                                            : primaryText,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w800,
+                                        color: secondaryText,
+                                        fontSize: 12,
                                       ),
                                     ),
                                   ),
-                                ),
+                                ],
+                              )
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 16,
+                                    color: AppTheme.success,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  // 0.2.17: same as the Reconnecting
+                                  // branch above — the bare Text
+                                  // overflowed the row on narrow
+                                  // screens (wide test font).
+                                  Flexible(
+                                    child: Text(
+                                      'Connected',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: secondaryText,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                          ],
-                        ),
                       ),
                     ],
                   ),
                 ),
-              EpisodeSection(
-                // A new season is a new anime: reset the episode
-                // section's state (grid mode, range, highlight).
-                key: ValueKey<String>(_anime.id),
-                anime: _anime,
-                episodes: _episodes,
-                store: _store,
-                audioFilter: _subDub,
-                onAudioFilterChanged: (String v) {
-                  if (v == 'Sub' || v == 'Dub') {
-                    setState(() => _subDub = v);
-                  }
-                },
-                onPlay: (Episode ep) {
-                  _openFullPlayer(episode: ep);
-                },
-                onToggleDownload: _toggleDownload,
-              ),
-              // Torrents (0.2.36): its OWN section below the
-              // episodes — never in the server picker / Sources
-              // list. P2P only, no debrid.
-              if (_episodes.isNotEmpty)
+                // Season selector (0.2.8): only when the anime has
+                // more than one season (AniList SEQUEL/PREQUEL chain).
+                // Switching loads that season's own entry and its
+                // episodes through the existing path.
+                if (_seasons.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Text(
+                              'SEASON',
+                              style: TextStyle(
+                                color: secondaryText,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                            if (_selectingSeason) ...<Widget>[
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: <Widget>[
+                              for (int i = 0; i < _seasons.length; i++)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: InkWell(
+                                    onTap: () => _selectSeason(_seasons[i]),
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 9,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            _seasons[i].id == _anime.anilistId
+                                            ? accent
+                                            : (isDark
+                                                  ? AppTheme.cardDark
+                                                  : AppTheme.cardLight),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        'Season ${i + 1}',
+                                        style: TextStyle(
+                                          color:
+                                              _seasons[i].id == _anime.anilistId
+                                              ? Colors.white
+                                              : primaryText,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                EpisodeSection(
+                  // A new season is a new anime: reset the episode
+                  // section's state (grid mode, range, highlight).
+                  key: ValueKey<String>(_anime.id),
+                  anime: _anime,
+                  episodes: _episodes,
+                  store: _store,
+                  audioFilter: _subDub,
+                  onAudioFilterChanged: (String v) {
+                    if (v == 'Sub' || v == 'Dub') {
+                      setState(() => _subDub = v);
+                    }
+                  },
+                  onPlay: (Episode ep) {
+                    _openFullPlayer(episode: ep);
+                  },
+                  onToggleDownload: _toggleDownload,
+                ),
+              ],
+              // Torrent Stream tab (0.2.37): the 0.2.36 torrent
+              // section moved into its own tab — never in the
+              // server picker / Sources list. P2P only, no debrid.
+              // Mounted only while the tab is open, so the search
+              // runs on first open (session lives in the service).
+              if (_detailTab == 1 && _episodes.isNotEmpty)
                 TorrentSection(
                   key: ValueKey<String>('torrents-${_anime.id}'),
                   anime: _anime,
@@ -1304,6 +1409,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   search: _services.torrentSearch,
                   torrents: _services.torrents,
                   onPlayTorrent: _playTorrent,
+                  onDownloadTorrent: _downloadTorrent,
                 ),
             ],
           );

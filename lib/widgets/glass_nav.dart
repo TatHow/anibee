@@ -49,15 +49,18 @@ class GlassNavBar extends StatelessWidget {
   static const Color blurrySurfaceDark = Color(0xFF181C20);
 
   /// Pill geometry, shared by both styles so switching nav styles
-  /// never moves the pill: 63 pt tall (the package's fixed height),
-  /// radius 32 (AniBee's stadium pill), 16 pt side margins from the
-  /// app shell's Positioned.
-  static const double pillRadius = 32.0;
+  /// never moves the pill. 0.2.37 (user: "navigation chaaro taraf
+  /// se size chota karo thoda"): 56 pt tall (was 63/64), radius 28
+  /// (stadium at this height), 28 pt side margins from the app
+  /// shell's Positioned (was 16), icons 22 (was 24), labels 10
+  /// (was 11). The vendored package bar height is patched to
+  /// match (63 -> 56).
+  static const double pillRadius = 28.0;
 
   /// Height of the Liquid Glass pill — the package bar's fixed
-  /// 63 pt. The glass branch is built on a SizedBox of exactly this
+  /// 56 pt. The glass branch is built on a SizedBox of exactly this
   /// height (0.2.14) so the nav can NEVER collapse to zero height.
-  static const double glassPillHeight = 63.0;
+  static const double glassPillHeight = 56.0;
 
   // Navigation icons are Reicon Outline (reicon.dev, MIT) — no generic
   // Material icons on the nav pill.
@@ -125,18 +128,16 @@ class GlassNavBar extends StatelessWidget {
             // No explicit colour — ReiconIcon falls back to the
             // package's IconTheme, so the package drives the
             // active (accent) / inactive colours.
-            iconWidget: ReiconIcon(item.icon, size: 24),
+            iconWidget: ReiconIcon(item.icon, size: 22),
           ),
       ],
       selectedIndex: currentIndex,
       onTap: onTap,
       activeColor: accent,
-      inactiveColor: isDark
-          ? const Color(0xFFC7C7D1)
-          : const Color(0xFF6E6E80),
-      iconSize: 24,
+      inactiveColor: isDark ? const Color(0xFFC7C7D1) : const Color(0xFF6E6E80),
+      iconSize: 22,
       labelStyle: TextStyle(
-        fontSize: 11,
+        fontSize: 10,
         fontWeight: FontWeight.w600,
         // Clear glass over a poster: a soft light halo keeps the
         // label readable without tinting the pill (Zeus).
@@ -169,7 +170,7 @@ class GlassNavBar extends StatelessWidget {
         children: <Widget>[
           // BASE LAYER (0.2.16): background ONLY — surface + border +
           // sheen, NO buttons. The pill without blur, non-positioned
-          // so the Stack takes its 63 pt height from it. It must
+          // so the Stack takes its 56 pt height from it. It must
           // never render the nav items: the package bar below is the
           // only item renderer, and a second copy of the icons +
           // labels (slightly offset) is the "reflection" the user
@@ -206,7 +207,7 @@ class GlassNavBar extends StatelessWidget {
   /// kept for the frosted edge treatment; the surface itself is
   /// opaque (0.2.15) so no scrolling content shows behind the icons.
   Widget _buildBlurry() {
-    return _buildPill(height: 64, blurred: true);
+    return _buildPill(height: glassPillHeight, blurred: true);
   }
 
   /// The pill's painted content (surface + border + sheen), shared
@@ -274,10 +275,7 @@ class GlassNavBar extends StatelessWidget {
     if (!blurred) return pill;
     return ClipRRect(
       borderRadius: BorderRadius.circular(pillRadius),
-      child: BackdropFilter(
-        filter: filter,
-        child: pill,
-      ),
+      child: BackdropFilter(filter: filter, child: pill),
     );
   }
 }
@@ -314,17 +312,17 @@ class _NavButton extends StatelessWidget {
         : (isDark ? const Color(0xFFC7C7D1) : const Color(0xFF6E6E80));
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(32),
+      borderRadius: BorderRadius.circular(GlassNavBar.pillRadius),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
-          ReiconIcon(item.icon, size: 24, color: color),
+          ReiconIcon(item.icon, size: 22, color: color),
           const SizedBox(height: 2),
           Text(
             item.label,
             style: TextStyle(
               color: color,
-              fontSize: 11,
+              fontSize: 10,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
           ),

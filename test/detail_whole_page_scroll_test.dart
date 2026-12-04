@@ -236,10 +236,12 @@ void main() {
     expect(find.text('1'), findsOneWidget);
 
     // One drag up: title and the grid move up together — the
-    // header is NOT pinned.
+    // header is NOT pinned. (0.2.37: the tab bar pushes the grid
+    // down; the first cell sits below the fold, so drag the
+    // ListView itself — an off-screen drag point hits nothing.)
     final Offset titleBefore = tester.getTopLeft(find.text('One Piece'));
     final double cellBefore = tester.getTopLeft(find.text('1')).dy;
-    await tester.drag(find.text('1'), const Offset(0, -300));
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
     await tester.pump();
     await tester.pump();
     final Offset titleAfter = tester.getTopLeft(find.text('One Piece'));

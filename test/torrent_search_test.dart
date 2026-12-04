@@ -13,12 +13,9 @@ void main() {
   late String toshoHtml;
 
   setUpAll(() async {
-    nyaaXml = await File(
-      'test/fixtures/nyaa_jjk_rss.xml',
-    ).readAsString();
-    toshoHtml = await File(
-      'test/fixtures/animetosho_jjk_search.html',
-    ).readAsString();
+    nyaaXml = await File('test/fixtures/nyaa_jjk_rss.xml').readAsString();
+    toshoHtml = await File('test/fixtures/animetosho_jjk_search.html')
+        .readAsString();
   });
 
   TorrentResult result({
@@ -62,11 +59,19 @@ void main() {
       expect(first.seeders, 27);
       expect(first.leechers, 6);
       expect(first.downloads, 179);
-      expect(
-        first.infoHash,
-        '5bf638def5443d4d828298ee9ef17c04b6da9f65',
-      );
+      expect(first.infoHash, '5bf638def5443d4d828298ee9ef17c04b6da9f65');
       expect(first.torrentUrl, 'https://nyaa.si/download/2192222.torrent');
+      // 0.2.37: built magnets carry HTTP trackers (magnet fallback
+      // must find peers even when DHT/UDP is filtered).
+      expect(first.magnet, contains('&tr='));
+      expect(
+        Uri.decodeComponent(first.magnet),
+        contains('http://nyaa.tracker.wf:7777/announce'),
+      );
+      expect(
+        Uri.decodeComponent(first.magnet),
+        contains('http://tracker.opentrackr.org:1337/announce'),
+      );
       expect(first.sizeBytes, 79134772429); // 73.7 GiB
       expect(first.trusted, isFalse);
       expect(first.pubDate, isNotNull);
@@ -76,10 +81,11 @@ void main() {
       final List<TorrentResult> results = TorrentSearchService.parseNyaaRss(
         nyaaXml,
       );
-      expect(
-        results.map((TorrentResult r) => r.seeders).toList(),
-        <int>[27, 52, 38],
-      );
+      expect(results.map((TorrentResult r) => r.seeders).toList(), <int>[
+        27,
+        52,
+        38,
+      ]);
     });
 
     test('empty feed parses to empty', () {
@@ -105,16 +111,10 @@ void main() {
       expect(first.seeders, 1344);
       expect(first.leechers, 84);
       expect(first.sizeBytes, 8917822210);
-      expect(
-        first.torrentUrl,
-        'https://nyaa.si/download/2106471.torrent',
-      );
+      expect(first.torrentUrl, 'https://nyaa.si/download/2106471.torrent');
       expect(first.magnet, startsWith('magnet:?xt=urn:btih:'));
       // Base32 magnet hash converted to hex.
-      expect(
-        first.infoHash,
-        '86031980da54ffc01c0113437d975adf332c657e',
-      );
+      expect(first.infoHash, '86031980da54ffc01c0113437d975adf332c657e');
       expect(first.pubDate, isNotNull);
     });
 
@@ -136,9 +136,7 @@ void main() {
             return http.Response.bytes(
               nyaaXml.codeUnits,
               200,
-              headers: <String, String>{
-                'content-type': 'application/rss+xml',
-              },
+              headers: <String, String>{'content-type': 'application/rss+xml'},
             );
           }
           if (req.url.host == 'animetosho.org') {

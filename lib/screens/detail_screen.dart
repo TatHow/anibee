@@ -99,6 +99,13 @@ class _DetailScreenState extends State<DetailScreen> {
   void initState() {
     super.initState();
     _anime = widget.anime;
+    // 0.2.38 heal: titles saved before this build (from Search)
+    // stored their list status but not their metadata, so
+    // Collection could not render them. Re-remembering on Detail
+    // open makes an already-saved title appear in Collection.
+    if (_store.statusOf(_anime) != null) {
+      unawaited(_store.upsertSyncedAnime(_anime));
+    }
     _trailer = widget.player ?? TrailerPlayer();
     _episodes = mockEpisodes(_anime);
     unawaited(_loadDetails());

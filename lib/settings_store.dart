@@ -1021,9 +1021,17 @@ class SettingsStore extends ChangeNotifier {
     await _save('anilist_last_sync', millis);
   }
 
-  /// Remember one AniList-synced title in the synced library
+  /// Remember one title's metadata in the synced library
   /// (0.2.11). Idempotent — re-pulls overwrite with fresh metadata.
-  Future<void> upsertSyncedAnime(Anime anime) async {
+  ///
+  /// 0.2.38: this library is also where locally-saved titles must
+  /// be remembered. Collection renders catalogue + this library;
+  /// a title saved from Search that is in neither (Kaiji, user
+  /// video 2026-12-05) had its status stored but no Anime object
+  /// to render, so it never appeared in Collection while Detail
+  /// (holding the object) showed "To Be Watched". setListStatus /
+  /// toggleSaved now remember the title on save.
+  Future<void> _rememberAnime(Anime anime) async {
     syncedAnime[anime.id] = anime;
     await _prefs.setString(
       'synced_anime',
@@ -1031,6 +1039,10 @@ class SettingsStore extends ChangeNotifier {
         syncedAnime.map((String k, Anime v) => MapEntry(k, v.toJson())),
       ),
     );
+  }
+
+  Future<void> upsertSyncedAnime(Anime anime) async {
+    await _rememberAnime(anime);
     notifyListeners();
   }
 
@@ -1446,6 +1458,9 @@ class SettingsStore extends ChangeNotifier {
       final String? existing = listStatus[key] ?? listStatus[anime.id];
       listStatus.remove(anime.id);
       listStatus[key] = existing ?? 'plan';
+      // 0.2.38: persist the metadata too — Collection can only
+      // render titles it can resolve (catalogue + synced library).
+      await _rememberAnime(anime);
       await _saveListStatus();
       await _saveRemovedLists();
     }
@@ -1519,6 +1534,11 @@ class SettingsStore extends ChangeNotifier {
       listStatus.remove(anime.id);
       removedFromLists.remove(key);
       removedFromLists.remove(anime.id);
+      // 0.2.38: persist the metadata too — Collection can only
+      // render titles it can resolve (catalogue + synced library).
+      // Without this, a Search title saved here (Kaiji) showed on
+      // Detail but never in Collection.
+      await _rememberAnime(anime);
       if (!savedIds.contains(key)) {
         savedIds.add(key);
         savedIds.remove(anime.id);

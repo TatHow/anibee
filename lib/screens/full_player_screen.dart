@@ -23,6 +23,8 @@ import '../services/torrent_service.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/episode_card.dart';
+import '../widgets/motion.dart';
+import '../widgets/polish.dart';
 import '../widgets/poster.dart';
 import '../widgets/server_sheet.dart';
 import '../widgets/subtitle_overlay.dart';
@@ -101,10 +103,7 @@ Future<bool> waitForDuration(
 /// player is near the target — when the target is well into the
 /// episode but the player sits near 0, the pre-load seek was
 /// dropped and must be issued again. Pure — unit-tested.
-bool seekNeedsRetry({
-  required Duration target,
-  required Duration position,
-}) {
+bool seekNeedsRetry({required Duration target, required Duration position}) {
   return target > const Duration(seconds: 5) &&
       position < const Duration(seconds: 2);
 }
@@ -422,7 +421,6 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// null side = center play/pause flash.
   bool _seekFlashVisible = false;
   bool? _seekFlashLeft;
-  int _seekFlashAmount = 10;
   Timer? _seekFlashTimer;
 
   /// X of the last double-tap down (onDoubleTap carries no position).
@@ -1141,8 +1139,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// was known — retry once now that it has arrived. Called from
   /// `_onPosition` (every position update carries the duration).
   void _maybeRetrySkipTimes() {
-    if (_skipTimesAwaitingDuration &&
-        _player.state.duration.inSeconds > 0) {
+    if (_skipTimesAwaitingDuration && _player.state.duration.inSeconds > 0) {
       _skipTimesAwaitingDuration = false;
       unawaited(_loadSkipTimes(_currentEpisode));
     }
@@ -1292,15 +1289,16 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     } catch (_) {}
   }
 
-  /// Double-tap seek flash: a brief "-10s" / "+10s" badge on the
-  /// tapped side (center = play/pause flash). This is what makes the
+  /// Double-tap seek flash: a brief icon badge on the tapped side
+  /// (center = play/pause flash). This is what makes the
   /// double-tap feel like it worked — 0.2.1 sought silently.
+  /// 0.2.39: icon ONLY — the "+10 s" / "-10 s" text under the icon
+  /// was removed at the user's order.
   void _flashSeek(bool left, int amount) {
     _seekFlashTimer?.cancel();
     setState(() {
       _seekFlashVisible = true;
       _seekFlashLeft = left;
-      _seekFlashAmount = amount;
     });
     _seekFlashTimer = Timer(const Duration(milliseconds: 650), () {
       if (mounted) setState(() => _seekFlashVisible = false);
@@ -1630,7 +1628,6 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// directly — the old `@visibleForTesting` statics sat on the
   /// private state class and were unreachable from tests.
 
-
   Future<void> _enterPip() async {
     if (_pipBusy || _pipPlayer != null) return;
     // 0.2.19: PiP and Cast both take the video away from this
@@ -1683,10 +1680,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       await waitForDuration(() async => pipPlayer.state.duration);
       await pipPlayer.seek(pos);
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      if (seekNeedsRetry(
-        target: pos,
-        position: pipPlayer.state.position,
-      )) {
+      if (seekNeedsRetry(target: pos, position: pipPlayer.state.position)) {
         await pipPlayer.seek(pos);
       }
       await pipPlayer.setVolume(_player.state.volume);
@@ -1908,6 +1902,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     unawaited(cast.startDiscovery());
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: AppMotion.sheetStyle,
       backgroundColor: Colors.transparent,
       builder: (BuildContext context) {
         // 0.2.22: the relay URL (or its start-failure reason) for
@@ -1920,133 +1915,153 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
             child: Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color:
-                            const Color(0xFF23262F).withValues(alpha: 0.55),
-                        borderRadius: BorderRadius.circular(28),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.25),
-                        ),
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: <Color>[
-                            Colors.white.withValues(alpha: 0.08),
-                            Colors.white.withValues(alpha: 0.0),
-                          ],
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            const Text(
-                              'Cast to TV',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            const Text(
-                              'TV and phone must be on the same Wi-Fi.',
-                              style: TextStyle(
-                                color: Colors.white54,
-                                fontSize: 13,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            // 0.2.22: relay diagnostics line — the
-                            // live relay URL (open it in another
-                            // phone's browser to test reachability)
-                            // or the reason the relay did not start.
-                            // Only for Referer-gated streams; direct
-                            // casts show nothing here.
-                            if (relayLine != null) ...<Widget>[
-                              Text(
-                                relayLine,
-                                style: const TextStyle(
-                                  color: Colors.white54,
-                                  fontSize: 12,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 12),
+                RepaintBoundary(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(28),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF23262F)
+                              .withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.25),
+                          ),
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: <Color>[
+                              Colors.white.withValues(alpha: 0.08),
+                              Colors.white.withValues(alpha: 0.0),
                             ],
-                            StreamBuilder<List<CastDevice>>(
-                              stream: cast.devices,
-                              initialData: cast.currentDevices,
-                              builder: (
-                                BuildContext context,
-                                AsyncSnapshot<List<CastDevice>> snapshot,
-                              ) {
-                                final List<CastDevice> devices =
-                                    snapshot.data ?? const <CastDevice>[];
-                                if (devices.isEmpty) {
-                                  return const Center(
-                                    child: _CastPickerEmptyState(),
-                                  );
-                                }
-                                return ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxHeight: 300,
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              const Text(
+                                'Cast to TV',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'TV and phone must be on the same Wi-Fi.',
+                                style: TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              // 0.2.22: relay diagnostics line — the
+                              // live relay URL (open it in another
+                              // phone's browser to test reachability)
+                              // or the reason the relay did not start.
+                              // Only for Referer-gated streams; direct
+                              // casts show nothing here.
+                              if (relayLine != null) ...<Widget>[
+                                Text(
+                                  relayLine,
+                                  style: const TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: 12,
                                   ),
-                                  child: ListView.builder(
-                                    shrinkWrap: true,
-                                    padding: EdgeInsets.zero,
-                                    itemCount: devices.length,
-                                    itemBuilder:
-                                        (BuildContext context, int index) {
-                                      final CastDevice device =
-                                          devices[index];
-                                      // Transparent Material: the glass
-                                      // Container is a DecoratedBox with a
-                                      // background color, so without this
-                                      // the ListTile ink splashes would be
-                                      // hidden (and Flutter asserts).
-                                      return Material(
-                                        color: Colors.transparent,
-                                        child: ListTile(
-                                          contentPadding: EdgeInsets.zero,
-                                          leading: const Icon(
-                                            Icons.cast_rounded,
-                                            color: Colors.white70,
-                                          ),
-                                          title: Text(
-                                            device.name,
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                          subtitle: device.model == null
-                                              ? null
-                                              : Text(
-                                                  device.model!,
-                                                  style: const TextStyle(
-                                                    color: Colors.white54,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 12),
+                              ],
+                              StreamBuilder<List<CastDevice>>(
+                                stream: cast.devices,
+                                initialData: cast.currentDevices,
+                                builder:
+                                    (
+                                      BuildContext context,
+                                      AsyncSnapshot<List<CastDevice>> snapshot,
+                                    ) {
+                                      final List<CastDevice> devices =
+                                          snapshot.data ?? const <CastDevice>[];
+                                      if (devices.isEmpty) {
+                                        return const Center(
+                                          child: _CastPickerEmptyState(),
+                                        );
+                                      }
+                                      return ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxHeight: 300,
+                                        ),
+                                        child: ListView.builder(
+                                          shrinkWrap: true,
+                                          padding: EdgeInsets.zero,
+                                          itemCount: devices.length,
+                                          itemBuilder:
+                                              (
+                                                BuildContext context,
+                                                int index,
+                                              ) {
+                                                final CastDevice device =
+                                                    devices[index];
+                                                // Transparent Material: the glass
+                                                // Container is a DecoratedBox with a
+                                                // background color, so without this
+                                                // the ListTile ink splashes would be
+                                                // hidden (and Flutter asserts).
+                                                return Material(
+                                                  color: Colors.transparent,
+                                                  child: ListTile(
+                                                    contentPadding:
+                                                        EdgeInsets.zero,
+                                                    leading: const Icon(
+                                                      Icons.cast_rounded,
+                                                      color: Colors.white70,
+                                                      size: 22,
+                                                    ),
+                                                    title: Text(
+                                                      device.name,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 14,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    subtitle:
+                                                        device.model == null
+                                                        ? null
+                                                        : Text(
+                                                            device.model!,
+                                                            style:
+                                                                const TextStyle(
+                                                                  color: Colors
+                                                                      .white54,
+                                                                ),
+                                                          ),
+                                                    onTap: () {
+                                                      Navigator.of(context)
+                                                          .pop();
+                                                      unawaited(
+                                                        _connectAndCast(device),
+                                                      );
+                                                    },
                                                   ),
-                                                ),
-                                          onTap: () {
-                                            Navigator.of(context).pop();
-                                            unawaited(_connectAndCast(device));
-                                          },
+                                                );
+                                              },
                                         ),
                                       );
                                     },
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -2428,10 +2443,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
         _SleepMode.min60 => 60,
         _ => 0,
       };
-      _sleepTimer = Timer(
-        Duration(minutes: minutes),
-        _onSleepTimerFired,
-      );
+      _sleepTimer = Timer(Duration(minutes: minutes), _onSleepTimerFired);
       _snack('Sleep timer: $minutes min me playback ruk jayega.');
     } else if (mode == _SleepMode.end) {
       _snack('Sleep timer: episode khatam hote hi ruk jayega.');
@@ -2511,63 +2523,72 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       _PanelKind.quality => _buildQualityPanelContent(accent),
       _PanelKind.sleep => _buildSleepPanelContent(accent),
     };
-    return Positioned.fill(
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _closePanel,
-              child: Container(color: Colors.black.withValues(alpha: 0.35)),
+    // Row only — the Positioned.fill lives at the call site,
+    // OUTSIDE the AnimatedSwitcher (a Positioned inside the
+    // switcher's transition is invalid parent data).
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _closePanel,
+            child: Container(color: Colors.black.withValues(alpha: 0.35)),
+          ),
+        ),
+        Container(
+          width: MediaQuery.of(context).size.width * 0.42,
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: <Color>[Color(0xFF23232F), Color(0xFF121218)],
+            ),
+            border: Border(
+              left: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
             ),
           ),
-          Container(
-            width: MediaQuery.of(context).size.width * 0.42,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: <Color>[Color(0xFF23232F), Color(0xFF121218)],
-              ),
-              border: Border(
-                left: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          title,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                      IconButton(
-                        icon: const Icon(
-                          Icons.close_rounded,
-                          color: Colors.white70,
-                        ),
-                        onPressed: _closePanel,
-                        tooltip: 'Close',
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white70,
+                        size: 22,
                       ),
-                    ],
-                  ),
+                      constraints: const BoxConstraints(
+                        minWidth: 40,
+                        minHeight: 40,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: _closePanel,
+                      tooltip: 'Close',
+                    ),
+                  ],
                 ),
-                const Divider(color: Color(0xFF2A2A35), height: 1),
-                Expanded(child: content),
-              ],
-            ),
+              ),
+              const Divider(color: AppTheme.trackDark, height: 1),
+              Expanded(child: content),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -2739,9 +2760,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                   // when the track list mutates mid-playback (HLS
                   // variant switches), which mis-assigns labels and
                   // renders rows on top of each other.
-                  key: ValueKey<String>(
-                    'subtitle-${subtitleDedupKey(t)}',
-                  ),
+                  key: ValueKey<String>('subtitle-${subtitleDedupKey(t)}'),
                   label: _trackLabel(t.title, t.language, 'Subtitle'),
                   selected: t.id == currentId,
                   accent: accent,
@@ -2764,7 +2783,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                 ),
                 onTap: () => unawaited(_loadSubtitleFile()),
               ),
-              const Divider(color: Color(0xFF2A2A35)),
+              const Divider(color: AppTheme.trackDark, height: 1),
               _panelSectionHeader('SUBTITLE STYLE'),
               _buildSubtitlePreview(),
               const SizedBox(height: 6),
@@ -3017,7 +3036,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                   _applySubtitlePipeline();
                 },
               ),
-              const Divider(color: Color(0xFF2A2A35)),
+              const Divider(color: AppTheme.trackDark, height: 1),
               _panelSectionHeader('DIAGNOSTICS'),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -3374,11 +3393,10 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// Volume sheet: slider + mute toggle, opened from the volume icon.
   Future<void> _showVolumeSheet() async {
     final Color accent = Theme.of(context).colorScheme.primary;
-    double volume = _casting
-        ? _castState.volume * 100
-        : _player.state.volume;
+    double volume = _casting ? _castState.volume * 100 : _player.state.volume;
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: AppMotion.sheetStyle,
       backgroundColor: const Color(0xFF17171F),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -3388,11 +3406,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
           builder: (BuildContext context, StateSetter setSheet) {
             return SafeArea(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
+                    const SheetHandle(),
+                    const SizedBox(height: 16),
                     const Text(
                       'Volume',
                       style: TextStyle(
@@ -3410,6 +3430,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                                 ? Icons.volume_off_rounded
                                 : Icons.volume_down_rounded,
                             color: Colors.white,
+                            size: 22,
                           ),
                           onPressed: () {
                             setSheet(() => volume = 0);
@@ -3432,6 +3453,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                           icon: const Icon(
                             Icons.volume_up_rounded,
                             color: Colors.white,
+                            size: 22,
                           ),
                           onPressed: () {
                             setSheet(() => volume = 100);
@@ -3485,14 +3507,14 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     final bool showCards = widget.episodes.length <= 12;
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: AppMotion.sheetStyle,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF17171F),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (BuildContext context) {
-        final double maxHeight =
-            MediaQuery.of(context).size.height * 0.55;
+        final double maxHeight = MediaQuery.of(context).size.height * 0.55;
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxHeight),
@@ -3500,15 +3522,19 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: SheetHandle(),
+                ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
                   child: Text(
                     'Episodes — ${widget.anime.title}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 16,
+                      fontSize: 18,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -3520,9 +3546,8 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                           // the app theme (like the number cells
                           // below) — force dark so the cards render
                           // dark like on Detail.
-                          data: Theme.of(context).copyWith(
-                            brightness: Brightness.dark,
-                          ),
+                          data: Theme.of(context)
+                              .copyWith(brightness: Brightness.dark),
                           child: ListView.builder(
                             padding: const EdgeInsets.only(top: 6, bottom: 12),
                             shrinkWrap: true,
@@ -3533,8 +3558,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                                 anime: widget.anime,
                                 episode: ep,
                                 store: _store,
-                                selected:
-                                    ep.number == _currentEpisode.number,
+                                selected: ep.number == _currentEpisode.number,
                                 onTap: () {
                                   Navigator.of(context).pop();
                                   _selectEpisode(ep);
@@ -3558,8 +3582,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                             final Episode ep = widget.episodes[index];
                             return _EpisodeCell(
                               episode: ep,
-                              selected:
-                                  ep.number == _currentEpisode.number,
+                              selected: ep.number == _currentEpisode.number,
                               accent: accent,
                               onTap: () {
                                 Navigator.of(context).pop();
@@ -3700,8 +3723,41 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                   ),
                 ),
               if (!hasError) _buildPinchListener(child: _buildGestures()),
-              if (!hasError && _controlsVisible && !_controlsLocked)
-                _buildControls(accent),
+              // Controls fade in/out with the app motion language
+              // (0.2.39): the old gate unmounted them instantly, so
+              // the AnimatedOpacity inside never animated. The
+              // switcher keeps them only for the 200 ms fade-out,
+              // then unmounts (no invisible hit targets, no stream
+              // rebuilds while hidden).
+              AnimatedSwitcher(
+                duration: AppMotion.enter,
+                reverseDuration: AppMotion.exit,
+                switchInCurve: AppMotion.enterCurve,
+                switchOutCurve: AppMotion.exitCurve,
+                transitionBuilder: (Widget child, Animation<double> animation) {
+                  return FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.01),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  );
+                },
+                child: (!hasError && _controlsVisible && !_controlsLocked)
+                    ? KeyedSubtree(
+                        key: const ValueKey<String>('controls'),
+                        child: IgnorePointer(
+                          ignoring: !_controlsVisible,
+                          child: _buildControls(accent),
+                        ),
+                      )
+                    : const SizedBox.shrink(
+                        key: ValueKey<String>('no-controls'),
+                      ),
+              ),
               // 0.2.17: the unlock button lives OUTSIDE the
               // _controlsVisible gate, in its own top layer above the
               // gesture layer. It used to live inside _buildControls,
@@ -3713,8 +3769,69 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
               // 0.2.4: right-side slide-over panel (Sources / Audio /
               // Subtitles / Quality) — above the controls, independent
               // of their auto-hide.
-              if (_panelKind != null) _buildSidePanel(accent),
-              if (_seekFlashVisible) _buildSeekFlash(),
+              Positioned.fill(
+                child: AnimatedSwitcher(
+                  duration: AppMotion.enter,
+                  reverseDuration: AppMotion.exit,
+                  switchInCurve: AppMotion.enterCurve,
+                  switchOutCurve: AppMotion.exitCurve,
+                  layoutBuilder:
+                      (Widget? currentChild, List<Widget> previousChildren) {
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: <Widget>[
+                            ...previousChildren,
+                            ?currentChild,
+                          ],
+                        );
+                      },
+                  transitionBuilder:
+                      (Widget child, Animation<double> animation) {
+                        return FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0.04, 0),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: child,
+                          ),
+                        );
+                      },
+                  child: _panelKind != null
+                      ? KeyedSubtree(
+                          key: ValueKey<String>('panel-$_panelKind'),
+                          child: _buildSidePanel(accent),
+                        )
+                      : const SizedBox.shrink(
+                          key: ValueKey<String>('no-panel'),
+                        ),
+                ),
+              ),
+              AnimatedSwitcher(
+                duration: AppMotion.enter,
+                reverseDuration: AppMotion.exit,
+                switchInCurve: AppMotion.enterCurve,
+                switchOutCurve: AppMotion.exitCurve,
+                transitionBuilder: (Widget child, Animation<double> animation) {
+                  return FadeTransition(
+                    opacity: animation,
+                    child: ScaleTransition(
+                      scale: Tween<double>(
+                        begin: 0.85,
+                        end: 1.0,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  );
+                },
+                child: _seekFlashVisible
+                    ? KeyedSubtree(
+                        key: ValueKey<String>('seek-$_seekFlashLeft'),
+                        child: _buildSeekFlash(),
+                      )
+                    : const SizedBox.shrink(key: ValueKey<String>('seek-none')),
+              ),
               ValueListenableBuilder<_HudState?>(
                 valueListenable: _hud,
                 builder: (BuildContext context, _HudState? state, Widget? _) {
@@ -3853,8 +3970,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                                             },
                                             child: Icon(
                                               p.paused
-                                                  ? Icons
-                                                        .play_arrow_rounded
+                                                  ? Icons.play_arrow_rounded
                                                   : Icons.pause_rounded,
                                               size: 16,
                                               color: Colors.white,
@@ -4178,9 +4294,8 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// the bottom bar is taller than the top bar). Top bar pinned to
   /// the top, Skip + bottom bar pinned to the bottom.
   Widget _buildControls(Color accent) {
-    return AnimatedOpacity(
-      opacity: _controlsVisible ? 1 : 0,
-      duration: const Duration(milliseconds: 250),
+    // Fade/slide is owned by the AnimatedSwitcher at the call site.
+    return RepaintBoundary(
       child: Stack(
         children: <Widget>[
           Positioned(top: 0, left: 0, right: 0, child: _buildTopBar(accent)),
@@ -4304,9 +4419,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
             stream: _casting
                 ? _cast.mediaStateStream.map((CastMediaState s) => s.playing)
                 : _player.stream.playing,
-            initialData: _casting
-                ? _castState.playing
-                : _player.state.playing,
+            initialData: _casting ? _castState.playing : _player.state.playing,
             builder: (BuildContext context, AsyncSnapshot<bool> snap) {
               final bool playing = snap.data ?? false;
               return _RoundButton(
@@ -4333,8 +4446,9 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     );
   }
 
-  /// Double-tap seek feedback: a brief dark badge on the tapped side
-  /// ("-10s" / "+10s") or a play/pause flash in the center.
+  /// Double-tap seek feedback: a brief dark icon badge on the
+  /// tapped side (no seconds text — 0.2.39) or a play/pause flash
+  /// in the center.
   Widget _buildSeekFlash() {
     final bool? left = _seekFlashLeft;
     final Alignment alignment = left == null
@@ -4351,24 +4465,10 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
             color: Colors.white,
             size: 36,
           )
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(
-                left ? Icons.replay_10_rounded : Icons.forward_10_rounded,
-                color: Colors.white,
-                size: 30,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '${left ? '-' : '+'}$_seekFlashAmount s',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
+        : Icon(
+            left ? Icons.replay_10_rounded : Icons.forward_10_rounded,
+            color: Colors.white,
+            size: 36,
           );
     return IgnorePointer(
       child: Align(
@@ -4519,9 +4619,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
               // point). The media-state stream also feeds the center
               // play/pause button, so one subscription covers both.
               stream: _casting
-                  ? _cast.mediaStateStream.map(
-                      (CastMediaState s) => s.position,
-                    )
+                  ? _cast.mediaStateStream.map((CastMediaState s) => s.position)
                   : _player.stream.position,
               initialData: _casting
                   ? _castState.position
@@ -4573,15 +4671,11 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                             // the TV.
                             if (_casting) {
                               unawaited(
-                                _cast.seek(
-                                  Duration(milliseconds: v.round()),
-                                ),
+                                _cast.seek(Duration(milliseconds: v.round())),
                               );
                             } else {
                               unawaited(
-                                _player.seek(
-                                  Duration(milliseconds: v.round()),
-                                ),
+                                _player.seek(Duration(milliseconds: v.round())),
                               );
                             }
                           },
@@ -4794,11 +4888,14 @@ class _RoundButton extends StatelessWidget {
             : _ShadowIcon(icon: icon!, size: iconSize, color: iconColor),
       ),
     );
-    final Widget button = InkWell(
-      onTap: enabled ? onTap : null,
-      onTapDown: enabled ? onTapDown : null,
-      borderRadius: BorderRadius.circular(10),
-      child: content,
+    final Widget button = PressScale(
+      scale: 0.9,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        onTapDown: enabled ? onTapDown : null,
+        borderRadius: BorderRadius.circular(10),
+        child: content,
+      ),
     );
     return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
   }
@@ -4847,7 +4944,9 @@ class _PanelRadio extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return AnimatedContainer(
+      duration: AppMotion.enter,
+      curve: AppMotion.enterCurve,
       width: 20,
       height: 20,
       decoration: BoxDecoration(
@@ -4945,7 +5044,8 @@ class _GestureHudState extends State<_GestureHud> {
     return Center(
       child: AnimatedOpacity(
         opacity: visible ? 1 : 0,
-        duration: const Duration(milliseconds: 250),
+        duration: visible ? AppMotion.enter : AppMotion.exit,
+        curve: visible ? AppMotion.enterCurve : AppMotion.exitCurve,
         child: shown == null
             ? const SizedBox.shrink()
             : Container(
@@ -4978,7 +5078,8 @@ class _GestureHudState extends State<_GestureHud> {
                       const SizedBox(height: 12),
                       TweenAnimationBuilder<double>(
                         tween: Tween<double>(end: shown.value),
-                        duration: const Duration(milliseconds: 150),
+                        duration: AppMotion.press,
+                        curve: AppMotion.enterCurve,
                         builder:
                             (BuildContext context, double value, Widget? _) {
                               return Container(

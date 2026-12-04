@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
+import 'motion.dart';
 
 /// Settings list building blocks — solid dark cards, section headers,
 /// matching the Settings mockup.
@@ -24,6 +25,8 @@ class SettingsSection extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
           child: Text(
             title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: isDark
                   ? AppTheme.textSecondaryDark
@@ -76,7 +79,7 @@ class SettingsTile extends StatelessWidget {
     final Color subColor = isDark
         ? AppTheme.textSecondaryDark
         : AppTheme.textSecondaryLight;
-    return InkWell(
+    final Widget tile = InkWell(
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -89,7 +92,7 @@ class SettingsTile extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: Theme.of(context).colorScheme.primary
                       .withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BorderRadius.circular(10),
                 ),
                 alignment: Alignment.center,
                 child: leading,
@@ -102,6 +105,8 @@ class SettingsTile extends StatelessWidget {
                 children: <Widget>[
                   Text(
                     title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: titleColor,
                       fontSize: 14,
@@ -112,18 +117,29 @@ class SettingsTile extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       subtitle!,
-                      style: TextStyle(color: subColor, fontSize: 12),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: subColor,
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
                     ),
                   ],
                 ],
               ),
             ),
             if (trailing case final Widget value) value,
-            if (showChevron) Icon(Icons.chevron_right_rounded, color: subColor),
+            if (showChevron) ...<Widget>[
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded, color: subColor, size: 20),
+            ],
           ],
         ),
       ),
     );
+    // Press feedback on tappable rows only (switch rows stay put).
+    return onTap == null ? tile : PressScale(scale: 0.99, child: tile);
   }
 }
 

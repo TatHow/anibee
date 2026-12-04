@@ -14,6 +14,15 @@
 # against that quota, so the IPA always gets out even while the artifact
 # upload is blocked.
 #
+# Go torrent engine: engine/ (anacrolix/torrent) is bound with gomobile
+# into ios/EnginePackage/Engine.xcframework BEFORE the Flutter build, and
+# linked/embedded into Runner via the local Swift package in
+# ios/EnginePackage. The xcframework is a CI build product (gitignored,
+# device arm64 slice only — this is an unsigned device IPA, no simulator).
+# The bind step runs before `flutter pub get` so the framework already
+# exists when Xcode resolves Swift packages during `flutter build ios`;
+# `flutter analyze` is Dart-only and never needs it.
+#
 # Trigger: every push to main, or manual Run workflow.
 
 name: Build AniBee iOS (Unsigned IPA)
@@ -42,6 +51,39 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      # Go version comes from engine/go.mod so CI always matches the
+      # engine module's requirement. setup-go's built-in cache covers the
+      # module cache + Go build cache (keyed on engine/go.mod), which
+      # keeps repeat gomobile binds fast.
+      - name: Set Up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache: true
+          cache-dependency-path: engine/go.mod
+
+      # Must fail the build loudly: Runner links Engine.xcframework, so a
+      # missing/failed bind can never produce a working IPA. No
+      # continue-on-error here. `gomobile init` is not required for an
+      # iOS-only bind with current x/mobile (it only set up Android NDK
+      # tooling); if a future gomobile reintroduces the requirement, this
+      # step fails with that message and init goes right before bind.
+      # Tags are REQUIRED: nosqlite/nowebtorrent/purego_utp drop the
+      # cgo/C++ deps (modernc-sqlite, pion WebRTC, libutp) — with them
+      # the iOS/arm64 dep graph has zero cgo packages (verified).
+      # Bind runs inside engine/ because that directory is the Go module
+      # root (package engine at its root); from the repo root ./engine is
+      # outside any module and gomobile cannot resolve it.
+      - name: Build Go Torrent Engine (gomobile)
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          cd engine
+          gomobile bind -target=ios/arm64 -iosversion=15.6 -tags "nosqlite nowebtorrent purego_utp" -ldflags="-s -w" -o ../ios/EnginePackage/Engine.xcframework .
+          echo "--- Engine.xcframework ---"
+          find ../ios/EnginePackage/Engine.xcframework -maxdepth 3 | sort
+          du -sh ../ios/EnginePackage/Engine.xcframework
+
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -57,6 +99,11 @@ jobs:
       - name: Build iOS (No Codesign)
         run: |
           flutter build ios --release --no-codesign
+          echo "--- Embedded frameworks ---"
+          ls -lh build/ios/iphoneos/Runner.app/Frameworks/
+          # Fail loudly if the Go engine did not get embedded: the app
+          # would crash on launch (missing Engine.framework) otherwise.
+          test -d build/ios/iphoneos/Runner.app/Frameworks/Engine.framework
           mkdir -p Payload
           mv build/ios/iphoneos/Runner.app Payload/
           VERSION=$(grep '^version:' pubspec.yaml | cut -d ' ' -f 2 | cut -d '+' -f 1)

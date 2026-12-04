@@ -127,7 +127,7 @@ void main() {
     expect(find.text('Torrent Stream'), findsOneWidget);
     // Online content: SUB/DUB pill + Connected; no torrent section.
     expect(find.text('SUB'), findsOneWidget);
-    expect(find.text('EP 1'), findsNothing);
+    expect(find.text('EP 1'), findsNothing); // plain numbers since 0.2.39
   });
 
   testWidgets('Torrent Stream tab swaps in the torrent section', (
@@ -141,9 +141,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Torrent section mounted (episode boxes, 0.2.38), online
-    // content gone.
-    expect(find.text('EP 1'), findsOneWidget);
+    // Torrent section mounted (plain-number episode boxes,
+    // 0.2.39 mirroring Online; 28 episodes = long, so the range
+    // box + Find number row shows too), online content gone.
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('EP 1'), findsNothing);
+    expect(find.text('001-028'), findsOneWidget);
+    expect(find.text('Find number'), findsOneWidget);
     expect(find.text('SUB'), findsNothing);
 
     // Back to Online Streaming.

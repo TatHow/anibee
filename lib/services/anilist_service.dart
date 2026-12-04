@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'airing_format.dart';
 import 'kitsu_search.dart';
@@ -909,18 +910,128 @@ class AniListService {
     );
   }
 
+  // --- Pending local list-status intent (0.2.39 bookmark fix) ---
+  //
+  // The pull merge (AppServices.pullAnilistList) is AniList-wins:
+  // any entry AniList has overwrites the local explicit status.
+  // That silently reverted a To Be Watched pick whenever the
+  // PLANNING push had not landed before the pull snapshot was
+  // taken (startup-pull race) or failed outright (the old
+  // saveListEntry swallowed every failure; the caller ignores its
+  // bool). A started title is CURRENT on AniList, so Watching
+  // picks agreed with the snapshot and survived while To Be
+  // Watched picks flipped back to Watching — "sirf watching pe
+  // horha" (user, 0.2.38).
+  //
+  // Fix: every local status push first records a pending intent
+  // (mediaId -> AniList status, persisted so it survives a
+  // restart). fetchUserList then reports the intent instead of a
+  // disagreeing snapshot status and re-pushes it, so the pull can
+  // never clobber a newer local pick; once a snapshot agrees with
+  // the intent it is cleared and AniList is authoritative again.
+  // Intents expire after [_pendingIntentTtl] so a status changed
+  // on the AniList website is not fought forever.
+  static const String _pendingIntentPrefsKey = 'anilist_pending_list_status';
+
+  /// Pending-intent status for "Remove from list" (0.2.39): the
+  /// pull drops snapshot entries carrying it and re-pushes the
+  /// delete, so a removed title is not resurrected by sync.
+  static const String _removeIntent = 'REMOVE';
+  static const Duration _pendingIntentTtl = Duration(hours: 24);
+
+  Map<int, ({String status, int atMillis})>? _pendingIntents;
+
+  Future<Map<int, ({String status, int atMillis})>>
+  _loadPendingIntents() async {
+    final Map<int, ({String status, int atMillis})>? cached = _pendingIntents;
+    if (cached != null) return cached;
+    final Map<int, ({String status, int atMillis})> loaded =
+        <int, ({String status, int atMillis})>{};
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final String? raw = prefs.getString(_pendingIntentPrefsKey);
+      if (raw != null) {
+        final Map<String, dynamic> decoded =
+            jsonDecode(raw) as Map<String, dynamic>;
+        final int cutoff =
+            DateTime.now().millisecondsSinceEpoch -
+            _pendingIntentTtl.inMilliseconds;
+        for (final MapEntry<String, dynamic> e in decoded.entries) {
+          final int? mediaId = int.tryParse(e.key);
+          final Map<String, dynamic> v = e.value as Map<String, dynamic>;
+          final String? status = v['status'] as String?;
+          final int at = (v['at'] as num?)?.toInt() ?? 0;
+          if (mediaId != null && status != null && at > cutoff) {
+            loaded[mediaId] = (status: status, atMillis: at);
+          }
+        }
+      }
+    } catch (_) {
+      // Corrupt/unavailable prefs: no intents, sync behaves as before.
+    }
+    _pendingIntents = loaded;
+    return loaded;
+  }
+
+  Future<void> _persistPendingIntents() async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final Map<int, ({String status, int atMillis})> intents =
+          _pendingIntents ?? <int, ({String status, int atMillis})>{};
+      await prefs.setString(
+        _pendingIntentPrefsKey,
+        jsonEncode(<String, dynamic>{
+          for (final MapEntry<int, ({String status, int atMillis})> e
+              in intents.entries)
+            '${e.key}': <String, dynamic>{
+              'status': e.value.status,
+              'at': e.value.atMillis,
+            },
+        }),
+      );
+    } catch (_) {
+      // Best-effort: the in-memory intent still protects this session.
+    }
+  }
+
+  /// Record (or refresh, on a status change) the pending intent.
+  /// Re-pushing the SAME status keeps the original timestamp so
+  /// the TTL still expires a never-landing intent.
+  Future<void> _recordPendingIntent(int mediaId, String status) async {
+    final Map<int, ({String status, int atMillis})> intents =
+        await _loadPendingIntents();
+    final ({String status, int atMillis})? existing = intents[mediaId];
+    final int cutoff = DateTime.now().millisecondsSinceEpoch -
+        _pendingIntentTtl.inMilliseconds;
+    if (existing?.status == status && existing!.atMillis > cutoff) {
+      return;
+    }
+    intents[mediaId] = (
+      status: status,
+      atMillis: DateTime.now().millisecondsSinceEpoch,
+    );
+    await _persistPendingIntents();
+  }
+
   /// Push a Collection status to the user's AniList list
   /// ('CURRENT' | 'COMPLETED' | 'PLANNING'). [progress] is the
   /// episode number just finished (0.2.11) — when given, the
   /// mutation also sets the entry's progress, so AniList shows
-  /// e.g. 5/12 instead of just "Watching". Best-effort: failures are
-  /// swallowed so a list tap never breaks the local Collection.
+  /// e.g. 5/12 instead of just "Watching". Best-effort: failures
+  /// never throw into the caller, but (0.2.39) the push is retried
+  /// and the returned status verified instead of one silent
+  /// attempt — a dropped PLANNING push used to be reverted by the
+  /// next pull. The pending intent is recorded before the first
+  /// attempt, so even a push that ultimately fails cannot be
+  /// clobbered by a pull (fetchUserList re-pushes it).
   Future<bool> saveListEntry(
     String token,
     int mediaId,
     String anilistStatus, {
     int? progress,
+    Duration retryDelay = const Duration(seconds: 2),
   }) async {
+    await _recordPendingIntent(mediaId, anilistStatus);
     final String mutation = progress == null
         ? r'mutation($id:Int,$status:MediaListStatus){SaveMediaListEntry'
               r'(mediaId:$id,status:$status){id status}}'
@@ -932,12 +1043,75 @@ class AniListService {
       'status': anilistStatus,
     };
     if (progress != null) variables['p'] = progress;
-    try {
-      await _post(mutation, variables, token: token);
-      return true;
-    } catch (_) {
-      return false;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0 && retryDelay > Duration.zero) {
+        await Future<void>.delayed(retryDelay * attempt);
+      }
+      try {
+        final Map<String, dynamic>? data = await _post(
+          mutation,
+          variables,
+          token: token,
+        );
+        final Map<String, dynamic>? saved =
+            data?['SaveMediaListEntry'] as Map<String, dynamic>?;
+        // Verified: AniList must echo the requested status. A
+        // different echo means the status was not applied (the
+        // pending intent stays, so the pull cannot revert it).
+        if (saved?['status'] == anilistStatus) return true;
+      } catch (_) {
+        // 429 / network / GraphQL error: retry, then give up with
+        // the intent still recorded for the next pull to re-push.
+      }
     }
+    return false;
+  }
+
+  /// Remove a title from the user's AniList list (0.2.39).
+  /// "Remove from list" used to be local-only, so the next pull
+  /// resurrected the title from AniList. Records a REMOVE pending
+  /// intent first (fetchUserList drops + re-pushes), then deletes
+  /// the entry with the same retry/verify discipline as
+  /// [saveListEntry]. Best-effort, never throws.
+  Future<bool> deleteListEntry(
+    String token,
+    int mediaId, {
+    Duration retryDelay = const Duration(seconds: 2),
+  }) async {
+    await _recordPendingIntent(mediaId, _removeIntent);
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0 && retryDelay > Duration.zero) {
+        await Future<void>.delayed(retryDelay * attempt);
+      }
+      try {
+        final Map<String, dynamic>? found = await _post(
+          r'query($id:Int){MediaList(mediaId:$id){id}}',
+          <String, Object?>{'id': mediaId},
+          token: token,
+        );
+        final Map<String, dynamic>? entry =
+            found?['MediaList'] as Map<String, dynamic>?;
+        if (entry == null) {
+          // Not on AniList (any more): removal has landed. The
+          // REMOVE intent stays until a pull snapshot agrees
+          // (entry absent) — clearing it here would let a
+          // snapshot fetched before the delete resurrect it.
+          return true;
+        }
+        final Map<String, dynamic>? data = await _post(
+          r'mutation($id:Int){DeleteMediaListEntry(id:$id){deleted}}',
+          <String, Object?>{'id': (entry['id'] as num).toInt()},
+          token: token,
+        );
+        final Map<String, dynamic>? deleted =
+            data?['DeleteMediaListEntry'] as Map<String, dynamic>?;
+        if (deleted?['deleted'] == true) return true;
+      } catch (_) {
+        // Retry; the REMOVE intent keeps the pull from
+        // resurrecting the title meanwhile.
+      }
+    }
+    return false;
   }
 
   /// One entry of the user's AniList list: the title, its AniList
@@ -993,10 +1167,82 @@ class AniListService {
         token: token,
       );
       if (data == null) return <AnilistListEntry>[];
-      return parseUserListEntries(data);
+      return await _applyPendingIntents(
+        token,
+        parseUserListEntries(data),
+      );
     } catch (_) {
       return <AnilistListEntry>[];
     }
+  }
+
+  /// Reconcile a pull snapshot with pending local intents
+  /// (0.2.39, see [_recordPendingIntent]): a snapshot entry that
+  /// disagrees with a newer local pick reports the local status
+  /// (so the AniList-wins pull merge cannot revert it) and the
+  /// intent is re-pushed best-effort; an agreeing entry clears
+  /// the intent. Expired intents are dropped, never applied.
+  Future<List<AnilistListEntry>> _applyPendingIntents(
+    String token,
+    List<AnilistListEntry> entries,
+  ) async {
+    final Map<int, ({String status, int atMillis})> intents =
+        await _loadPendingIntents();
+    if (intents.isEmpty) return entries;
+    final int cutoff =
+        DateTime.now().millisecondsSinceEpoch -
+        _pendingIntentTtl.inMilliseconds;
+    bool changed = false;
+    final List<AnilistListEntry> out = <AnilistListEntry>[];
+    for (final AnilistListEntry entry in entries) {
+      final int? mediaId = entry.anime.anilistId;
+      final ({String status, int atMillis})? intent = mediaId == null
+          ? null
+          : intents[mediaId];
+      if (intent == null || mediaId == null) {
+        out.add(entry);
+        continue;
+      }
+      if (intent.atMillis <= cutoff) {
+        intents.remove(mediaId);
+        changed = true;
+        out.add(entry);
+      } else if (intent.status == _removeIntent) {
+        // Removed locally: drop from this pull and re-push the
+        // delete so AniList converges.
+        unawaited(deleteListEntry(token, mediaId));
+      } else if (intent.status == entry.status) {
+        // AniList agrees now — the local pick landed.
+        intents.remove(mediaId);
+        changed = true;
+        out.add(entry);
+      } else {
+        // Stale snapshot or a push that never landed: the local
+        // pick wins this pull, and is re-pushed so AniList
+        // converges instead of reverting it next time.
+        out.add((
+          anime: entry.anime,
+          status: intent.status,
+          progress: entry.progress,
+        ));
+        unawaited(saveListEntry(token, mediaId, intent.status));
+      }
+    }
+    // A REMOVE intent whose entry is absent from the snapshot has
+    // landed — clear it so AniList is authoritative again.
+    final Set<int> present = <int>{
+      for (final AnilistListEntry e in entries)
+        if (e.anime.anilistId != null) e.anime.anilistId!,
+    };
+    for (final int mediaId in intents.keys.toList()) {
+      if (intents[mediaId]?.status == _removeIntent &&
+          !present.contains(mediaId)) {
+        intents.remove(mediaId);
+        changed = true;
+      }
+    }
+    if (changed) await _persistPendingIntents();
+    return out;
   }
 
   /// Run a raw GraphQL query (feature services, e.g. airing).

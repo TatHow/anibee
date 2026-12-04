@@ -2,15 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:b_encode_decode/b_encode_decode.dart';
-import 'package:dtorrent_task_v2/dtorrent_task_v2.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../settings_store.dart';
 import 'torrent_search.dart';
-import 'torrent_stream_server.dart';
 
 /// Honest failure from the torrent engine — the UI shows [message]
 /// as-is, never a fake stream or a silent empty state.
@@ -51,15 +49,13 @@ class TorrentProgress {
   final int peers;
 
   /// Peers discovered so far (trackers + DHT), connected or not.
-  /// Diagnostics (0.2.37): "found 50 · connected 0" vs "found 0"
-  /// tells apart tracker failure from peer-connect failure — the
-  /// 0.2.36 UI could not, it just spun on "Connecting to peers...".
+  /// Diagnostics: "found 50 · connected 0" vs "found 0" tells
+  /// apart tracker failure from peer-connect failure.
   final int peersFound;
 
-  /// Per-tracker announce results (0.2.38), e.g.
-  /// 'tracker.opentrackr.org: 50 peers' / 'nyaa.tracker.wf: error:
-  /// timeout'. Shown small in the connecting dialog so the next
-  /// phone test proves which trackers answered.
+  /// Per-tracker announce results. The Go engine does not surface
+  /// these (anacrolix announces internally); kept for API
+  /// compatibility, always empty since 0.2.39.
   final List<String> trackerLines;
   final bool paused;
   final bool complete;
@@ -74,8 +70,7 @@ class TorrentProgress {
     return '${(speedBytesPerSec / 1024 / 1024).toStringAsFixed(1)} MB/s';
   }
 
-  /// Tracker diagnostics as small multiline text for the
-  /// connecting dialog / failure message ('' when none yet).
+  /// Tracker diagnostics as small multiline text ('' when none).
   String get trackerSummary =>
       trackerLines.isEmpty ? '' : '\n${trackerLines.join('\n')}';
 }
@@ -121,9 +116,10 @@ class TorrentDownloadMeta {
 
 /// One active torrent session: the result, the video file being
 /// served to mpv (streaming) or saved (download), and a live
-/// progress notifier (polled, see below). Owned by
-/// [TorrentService]; at most one session runs at a time — starting
-/// another torrent stops this one (partial files stay, resumable).
+/// progress notifier (polled from the engine, see below). Owned
+/// by [TorrentService]; at most one session runs at a time —
+/// starting another torrent stops this one (partial files stay,
+/// resumable).
 class TorrentSession {
   TorrentSession({
     required this.result,
@@ -144,6 +140,10 @@ class TorrentSession {
 
   final TorrentResult result;
   final String dirPath;
+
+  /// Selected video file path relative to [dirPath] (the engine
+  /// flattens single-file torrents; multi-file keeps the relative
+  /// path inside the torrent).
   final String fileName;
   final int fileSize;
 
@@ -171,10 +171,18 @@ class TorrentSession {
   DateTime lastBytesAt = DateTime.now();
   int lastBytesSeen = 0;
 
-  /// Polled every 500 ms — `StateFileUpdated` events do NOT reach
-  /// listeners (verified), so the service polls `task.progress` /
-  /// `task.downloaded` / `task.currentDownloadSpeed` /
-  /// `task.connectedPeersNumber` instead.
+  /// Contiguous bytes available from the start of the selected
+  /// file (engine-reported) — the buffered-head gate reads this,
+  /// never the on-disk file length (engine storage may
+  /// preallocate, so length lies).
+  int headBytes = 0;
+
+  /// Highest peersFound seen this session. anacrolix's live count
+  /// decays to 0 when dials fail; the zero-peer watchdog must only
+  /// fire when nobody was EVER found.
+  int maxPeersFound = 0;
+
+  /// Polled every 500 ms from the engine's status endpoint.
   final ValueNotifier<TorrentProgress> progress;
 
   String get filePath => '$dirPath/$fileName';
@@ -182,71 +190,96 @@ class TorrentSession {
   bool get isComplete => progress.value.complete;
 }
 
-/// P2P torrent streaming (0.2.36) — Nyaa / AnimeTosho results played
-/// through the local engine + local HTTP server, straight into the
-/// existing libmpv player. NO debrid (TorBox / Real-Debrid are never
-/// involved here).
+/// Starts the native torrent engine and returns its loopback HTTP
+/// port. Injectable for tests; the default goes through the
+/// platform channel to the gomobile-bound Go engine.
+typedef TorrentEngineStarter = Future<int> Function(String dataDir);
+
+/// P2P torrent streaming (0.2.36; engine swapped 0.2.39) — Nyaa /
+/// AnimeTosho results played through the local engine + its
+/// loopback HTTP stream, straight into the existing libmpv
+/// player. NO debrid (TorBox / Real-Debrid are never involved).
 ///
-/// Engine: dtorrent_task_v2 0.6.0 (pure Dart). Verified behaviours
-/// and workarounds (all confirmed in the 0.6.0 source / live on this
-/// VM — do not "fix" these without re-verifying):
-/// 1. UPnP crash + LSD hang can kill/hang start: `task.start()` runs
-///    inside `runZonedGuarded` with a 45 s timeout.
-/// 2. `task.pause()` / `resume()` is BROKEN (permanent 0 KB/s stall
-///    after resume). NEVER called. UI pause = `task.stop()` + keep
-///    the state file; UI resume = a NEW TorrentTask on the same
-///    directory (fast resume from StateFileV2).
-/// 3. `StateFileUpdated` events don't reach listeners: progress is
-///    POLLED on a 500 ms timer (see [TorrentSession.progress]).
-/// 4. Web seeds are peer-gated (never fire with zero peers) — not
-///    relied on.
-/// 5. `_comingIp` drops incoming peers after the first — outgoing
-///    connections (how a phone leecher connects) are unaffected.
-/// 6. No hash-check of pre-placed files on start — the app never
-///    pre-places files, so nothing to verify.
+/// Engine (0.2.39): anacrolix/torrent (Go — the Seanime-class
+/// engine), gomobile-bound into the app as an xcframework,
+/// controlled over loopback HTTP (Seanime architecture). It
+/// replaced the pure-Dart dtorrent_task_v2, which phone-proved
+/// unable to connect to peers (HTTP trackers returned ~18 peers,
+/// zero connected in 60s, while Seanime on the same phone/network
+/// streamed the same class of torrent with 31–44 connected
+/// seeders at 12 MiB/s). The engine is app-lifetime: started
+/// lazily on first torrent use, torrents added/removed per
+/// session.
 ///
 /// iOS background limits are real: a download PAUSES when the app
-/// backgrounds (iOS suspends the process). It resumes on reopen by
-/// creating a new task from the state file — never claim background
-/// downloading works.
+/// backgrounds (iOS suspends the process). It resumes on reopen —
+/// never claim background downloading works.
 ///
 /// Files live under the app documents dir
 /// (`.../downloads/torrents/<infoHash>/`), following the existing
 /// download_service layout — never tmp/cache (iOS may purge them,
 /// and 4K files are large).
 class TorrentService {
-  TorrentService({http.Client? client, this._baseDirOverride})
-    : _client = client ?? http.Client();
+  TorrentService({
+    http.Client? client,
+    this._baseDirOverride,
+    TorrentEngineStarter? engineStarter,
+    Duration? zeroPeerTimeout,
+    Duration? bufferTimeout,
+  }) : _client = client ?? http.Client(),
+       _engineStarter = engineStarter ?? _startEngineViaChannel,
+       _zeroPeerTimeoutOverride = zeroPeerTimeout,
+       _bufferTimeoutOverride = bufferTimeout;
+
+  final Duration? _zeroPeerTimeoutOverride;
+  final Duration? _bufferTimeoutOverride;
+
+  Duration get _zeroPeerLimit => _zeroPeerTimeoutOverride ?? _zeroPeerTimeout;
+  Duration get _bufferLimit => _bufferTimeoutOverride ?? _bufferTimeout;
 
   final http.Client _client;
   final Directory? _baseDirOverride;
+  final TorrentEngineStarter _engineStarter;
+
+  static const MethodChannel _channel = MethodChannel(
+    'anibee/torrent_engine',
+  );
+
+  static Future<int> _startEngineViaChannel(String dataDir) async {
+    final int? port = await _channel.invokeMethod<int>('start', {
+      'dataDir': dataDir,
+    });
+    if (port == null || port <= 0) {
+      throw const TorrentException(
+        'Torrent engine could not start — try again.',
+      );
+    }
+    return port;
+  }
 
   /// The session currently streaming (or paused), if any.
   final ValueNotifier<TorrentSession?> activeSession =
       ValueNotifier<TorrentSession?>(null);
 
-  TorrentTask? _task;
-  TorrentModel? _model;
-  int _selectedFileIndex = 0;
-  TorrentStreamServer? _server;
+  int? _enginePort;
+  Future<int>? _engineStarting;
   Timer? _pollTimer;
 
-  /// Bumped by every [stopSession]: a task whose start finishes
-  /// after a stop (e.g. the user hit Cancel mid-start) must stop
-  /// itself instead of becoming the live task.
+  /// Bumped by every [stopSession]: an add whose metadata wait
+  /// finishes after a stop (e.g. the user hit Cancel mid-start)
+  /// must remove itself instead of becoming the live session.
   int _sessionGeneration = 0;
 
-  /// Playback starts once this much of the video file's head is on
-  /// disk (or the file is complete when smaller).
+  /// Playback starts once this much of the video file's head is
+  /// available (or the file is complete when smaller).
   static const int _bufferHeadBytes = 10 * 1024 * 1024;
 
-  static const Duration _startTimeout = Duration(seconds: 45);
   static const Duration _bufferTimeout = Duration(seconds: 90);
-  static const Duration _metadataTimeout = Duration(seconds: 90);
+  static const Duration _addTimeout = Duration(seconds: 100);
 
-  /// No peer discovered at all within this long = peer discovery is
-  /// broken on this network (trackers/DHT unreachable) — fail with
-  /// diagnostics instead of spinning (0.2.37).
+  /// No peer discovered at all within this long = peer discovery
+  /// is broken (trackers/DHT unreachable) — fail with diagnostics
+  /// instead of spinning.
   static const Duration _zeroPeerTimeout = Duration(seconds: 60);
 
   /// Extra public HTTP trackers announced for every torrent
@@ -254,9 +287,7 @@ class TorrentService {
   /// (nyaa.tracker.wf:7777) plus UDP trackers; when UDP is
   /// filtered (mobile networks, iOS) that single HTTP tracker is
   /// the whole peer supply. These four answered a live announce
-  /// for a real Nyaa torrent from the VM on 2026-12-05
-  /// (opentrackr returned 50 peers over HTTP). Announced via
-  /// task.startAnnounceUrl in addition to the torrent's own list.
+  /// for a real Nyaa torrent from the VM on 2026-12-05.
   static const List<String> extraHttpTrackers = <String>[
     'http://tracker.opentrackr.org:1337/announce',
     'http://open.tracker.cl:1337/announce',
@@ -267,14 +298,6 @@ class TorrentService {
   /// Downloads-tab key for a torrent download.
   static String storeKeyFor(String infoHash) => 'torrent:$infoHash';
 
-  static const List<String> _videoExtensions = <String>[
-    '.mkv',
-    '.mp4',
-    '.m4v',
-    '.webm',
-    '.avi',
-  ];
-
   Future<Directory> _torrentsDir() async {
     final Directory? override = _baseDirOverride;
     final Directory base;
@@ -283,6 +306,19 @@ class TorrentService {
     } else {
       final Directory docs = await getApplicationDocumentsDirectory();
       base = Directory('${docs.path}/downloads/torrents');
+    }
+    if (!await base.exists()) await base.create(recursive: true);
+    return base;
+  }
+
+  Future<Directory> _engineDataDir() async {
+    final Directory? override = _baseDirOverride;
+    final Directory base;
+    if (override != null) {
+      base = Directory('${override.path}/torrent-engine');
+    } else {
+      final Directory docs = await getApplicationDocumentsDirectory();
+      base = Directory('${docs.path}/torrent-engine');
     }
     if (!await base.exists()) await base.create(recursive: true);
     return base;
@@ -298,228 +334,477 @@ class TorrentService {
     return dir;
   }
 
-  /// Start streaming [result]: resolve its .torrent file (or magnet
-  /// metadata), start the engine in sequential streaming mode, serve
-  /// the partial file over loopback HTTP, and wait until the buffered
-  /// head is sufficient for playback. Returns the session — the
-  /// caller hands `session.streamUrl` to the player as a
-  /// `ResolvedStream(url: streamUrl, source: 'Torrent')`.
-  /// Throws [TorrentException] with an honest message on failure
-  /// (no peers, no .torrent file, engine failed to start).
-  /// Any other session is stopped first (one torrent at a time).
-  Future<TorrentSession> startStreaming(
+  // ------------------------------------------------------------ engine HTTP
+
+  Future<int> _ensureEngine() async {
+    final int? port = _enginePort;
+    if (port != null) return port;
+    final Future<int> starting = _engineStarting ??= () async {
+      final Directory dataDir = await _engineDataDir();
+      final int p = await _engineStarter(dataDir.path);
+      _enginePort = p;
+      return p;
+    }();
+    try {
+      return await starting;
+    } catch (e) {
+      _engineStarting = null;
+      if (e is TorrentException) rethrow;
+      debugPrint('Torrent engine failed to start: $e');
+      throw const TorrentException(
+        'Torrent engine could not start — try again.',
+      );
+    }
+  }
+
+  Uri _engineUri(int port, String path) =>
+      Uri.parse('http://127.0.0.1:$port$path');
+
+  Future<Map<String, dynamic>> _enginePost(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final int port = await _ensureEngine();
+    final http.Response resp;
+    try {
+      resp = await _client
+          .post(
+            _engineUri(port, path),
+            headers: const <String, String>{
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw const TorrentException(
+        'Torrent engine timed out — try again.',
+      );
+    } catch (e) {
+      if (e is TorrentException) rethrow;
+      debugPrint('Torrent engine POST $path failed: $e');
+      throw const TorrentException(
+        'Torrent could not start — peers se connect nahi ho paya. '
+        'Dobara try karo, ya dusri release chuno.',
+      );
+    }
+    Map<String, dynamic> json = <String, dynamic>{};
+    try {
+      final Object? decoded = jsonDecode(resp.body);
+      if (decoded is Map) json = Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      debugPrint(
+        'Torrent engine POST $path → ${resp.statusCode}: ${resp.body}',
+      );
+      throw const TorrentException(
+        'Torrent could not start — peers se connect nahi ho paya. '
+        'Dobara try karo, ya dusri release chuno.',
+      );
+    }
+    return json;
+  }
+
+  /// Best-effort engine call for pause/remove/stop paths — a dead
+  /// engine must never wedge session teardown.
+  Future<void> _enginePostQuiet(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      await _enginePost(path, body, timeout: const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> _engineStatus(String infoHash) async {
+    final int? port = _enginePort;
+    if (port == null) return null;
+    try {
+      final http.Response resp = await _client
+          .get(_engineUri(port, '/torrents/$infoHash/status'))
+          .timeout(const Duration(seconds: 3));
+      if (resp.statusCode != 200) return null;
+      final Object? decoded = jsonDecode(resp.body);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return null;
+  }
+
+  // ------------------------------------------------------------ sessions
+
+  /// Add (or resume) a torrent in the engine and create the
+  /// session. Returns once metadata is in and the video file is
+  /// chosen; [onStatus] receives human lines for the connecting
+  /// dialog while that happens.
+  Future<TorrentSession> _beginSession(
     TorrentResult result, {
-    void Function(String status)? onStatus,
+    void Function(String)? onStatus,
   }) async {
     final TorrentSession? current = activeSession.value;
-    if (current != null && current.result.infoHash == result.infoHash) {
-      // Reuse the running session (streaming or downloading — one
-      // engine task per torrent, never two). A download-only
-      // session has no HTTP server yet; start it for the player.
-      current.downloadOnly = false;
-      if (_server == null || !_server!.isRunning) {
-        await _startServer(current);
-      }
+    if (current != null &&
+        current.result.infoHash.toLowerCase() ==
+            result.infoHash.toLowerCase()) {
       if (current.progress.value.paused) {
         await resumeSession();
-        return current;
       }
       return current;
     }
-    await stopSession();
-
-    onStatus?.call('Getting torrent file…');
-    final TorrentModel model = await _resolveModel(result);
+    if (current != null) await stopSession();
+    final int generation = _sessionGeneration;
     final Directory dir = await _dirFor(result.infoHash);
+    onStatus?.call('Connecting to peers…');
+    final int port = await _ensureEngine();
+    debugPrint('Torrent engine on 127.0.0.1:$port');
 
-    // Pick the video file: largest video file wins; multi-file
-    // torrents download ONLY that file (applySelectedFiles).
-    final int selected = _pickVideoFile(model);
-    final TorrentFileModel video = model.files[selected];
-    final int fileSize = video.length;
-    await _writeSessionFile(dir, result, video);
+    // Prefer the .torrent file when the result carries one
+    // (Nyaa): metadata is instant instead of waiting for a peer
+    // to serve it. Fall back to the magnet on any fetch failure.
+    String? torrentPath;
+    final String? torrentUrl = result.torrentUrl;
+    if (torrentUrl != null && torrentUrl.isNotEmpty) {
+      try {
+        final http.Response resp = await _client
+            .get(Uri.parse(torrentUrl))
+            .timeout(const Duration(seconds: 20));
+        if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+          final File f = File('${dir.path}/source.torrent');
+          await f.writeAsBytes(resp.bodyBytes, flush: true);
+          torrentPath = f.path;
+        }
+      } catch (e) {
+        debugPrint('Torrent .torrent fetch failed, magnet fallback: $e');
+      }
+    }
 
+    // Poll status during the add so the dialog shows live
+    // found/connected while metadata is still coming in.
+    final DateTime addStartedAt = DateTime.now();
+    final Timer dialogTimer = Timer.periodic(
+      const Duration(milliseconds: 700),
+      (_) async {
+        final Map<String, dynamic>? st = await _engineStatus(
+          result.infoHash,
+        );
+        if (st == null || generation != _sessionGeneration) return;
+        final int found = (st['peersFound'] as num?)?.toInt() ?? 0;
+        final int connected =
+            (st['peersConnected'] as num?)?.toInt() ?? 0;
+        final int secs = DateTime.now().difference(addStartedAt).inSeconds;
+        onStatus?.call(
+          'Connecting to peers… found $found · connected $connected'
+          ' · ${secs}s',
+        );
+      },
+    );
+    Map<String, dynamic> added;
+    try {
+      added = await _enginePost('/torrents', <String, dynamic>{
+        'torrentPath': ?torrentPath,
+        if (torrentPath == null) 'magnet': result.magnet,
+        'downloadDir': dir.path,
+        'extraTrackers': extraHttpTrackers,
+      }, timeout: _addTimeout);
+    } finally {
+      dialogTimer.cancel();
+    }
+    final String infoHash =
+        (added['infoHash'] as String?) ?? result.infoHash;
+    if (generation != _sessionGeneration) {
+      // Cancelled mid-start: remove from the engine and bail.
+      await _enginePostQuiet('/torrents/$infoHash/remove', <String, dynamic>{
+        'deleteFiles': false,
+      });
+      throw const TorrentException('Torrent start cancelled.');
+    }
+    final String fileName = (added['fileName'] as String?) ?? '';
+    final int fileSize = (added['fileSize'] as num?)?.toInt() ?? 0;
+    if (fileName.isEmpty || fileSize <= 0) {
+      await _enginePostQuiet('/torrents/$infoHash/remove', <String, dynamic>{
+        'deleteFiles': false,
+      });
+      throw const TorrentException(
+        'Is torrent mein video file nahi mili — dusri release chuno.',
+      );
+    }
     final TorrentSession session = TorrentSession(
       result: result,
       dirPath: dir.path,
-      fileName: video.path,
+      fileName: fileName,
       fileSize: fileSize,
     );
+    // Seed progress from the persisted partial so a resumed
+    // download shows its real % immediately, not 0.
+    final Map<String, dynamic>? saved = await _readSessionJson(
+      result.infoHash,
+    );
+    final int savedBytes =
+        (saved?['downloadedBytes'] as num?)?.toInt() ?? 0;
+    if (savedBytes > 0 && savedBytes < fileSize) {
+      session.lastBytesSeen = savedBytes;
+      session.progress.value = TorrentProgress(
+        fraction: savedBytes / fileSize,
+        downloadedBytes: savedBytes,
+        totalBytes: fileSize,
+        speedBytesPerSec: 0,
+        peers: 0,
+        paused: false,
+        complete: false,
+      );
+    }
     activeSession.value = session;
-    _model = model;
-    _selectedFileIndex = selected;
+    await _persistSession(session);
+    _startPolling(session);
+    return session;
+  }
 
-    onStatus?.call('Connecting to peers…');
-    try {
-      await _startTask(model, dir, selected);
-      await _startServer(session);
-      _startPolling(session);
-    } catch (_) {
-      await stopSession();
-      rethrow;
-    }
-
-    // Wait for a playable head: 10 MB buffered, or the whole file
-    // when smaller. Diagnostics in the status text (0.2.37):
-    // peers found vs connected separates "trackers/DHT gave
-    // nobody" from "peers exist but won't connect". Zero peers
-    // found for _zeroPeerTimeout fails fast with that diagnosis
-    // instead of spinning on "Connecting to peers...".
-    final int headTarget = fileSize < _bufferHeadBytes
-        ? fileSize
-        : _bufferHeadBytes;
-    final DateTime started = DateTime.now();
-    final DateTime deadline = started.add(_bufferTimeout);
-    while (DateTime.now().isBefore(deadline)) {
-      final int have = _fileBytes(session.filePath);
-      if (have >= headTarget) break;
-      if (_task == null) {
-        await stopSession();
-        throw const TorrentException(
-          'Torrent stopped before playback could start.',
-        );
-      }
-      final TorrentProgress p = session.progress.value;
-      final int elapsed = DateTime.now().difference(started).inSeconds;
-      if (p.peersFound == 0 &&
-          p.peers == 0 &&
-          have == 0 &&
-          DateTime.now().difference(started) > _zeroPeerTimeout) {
-        await stopSession();
-        throw TorrentException(
-          'No peers found — trackers/DHT gave nobody in 60s. '
-          'Dobara try karo, ya dusri release chuno.'
-          '${p.trackerSummary}',
-        );
-      }
-      onStatus?.call(
-        p.peers > 0
-            ? 'Buffering… ${p.percentLabel} · ${p.speedLabel} · '
-                  '${p.peers} peers connected'
-            : 'Connecting to peers… found ${p.peersFound} · '
-                  'connected 0 · ${elapsed}s${p.trackerSummary}',
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    final int have = _fileBytes(session.filePath);
-    if (have < headTarget) {
-      final TorrentProgress p = session.progress.value;
-      await stopSession();
-      throw TorrentException(
-        'Torrent too slow to start — found ${p.peersFound} peers, '
-        '${p.peers} connected, ${p.percentLabel} downloaded. '
-        'Try a release with more seeders.${p.trackerSummary}',
-      );
+  /// Start (or resume) streaming [result]: adds it to the engine,
+  /// then waits until the file head is buffered (or complete),
+  /// reporting live status lines for the connecting dialog.
+  /// Throws [TorrentException] with a plain-language reason on
+  /// zero peers / timeout — never returns a dead stream.
+  Future<TorrentSession> startStreaming(
+    TorrentResult result, {
+    void Function(String)? onStatus,
+  }) async {
+    final TorrentSession session = await _beginSession(
+      result,
+      onStatus: onStatus,
+    );
+    session.downloadOnly = false;
+    if (!session.isComplete) {
+      await _waitForHead(session, onStatus: onStatus);
     }
     return session;
   }
 
-  /// Start (or upgrade to) a kept download of [result] (0.2.37,
-  /// "nice download vi dalo"): runs to completion, keeps the file
-  /// in app documents, and registers a Downloads-tab entry whose
-  /// card mirrors progress/speed/peers. Reuses the active session
-  /// when the same torrent is already streaming/downloading.
-  /// Returns once peers are connected (or the file is already
-  /// complete); the download then continues in the background of
-  /// the app. Throws [TorrentException] with diagnostics when no
-  /// peer is found — the Downloads card is marked failed with the
-  /// same reason, never left spinning.
-  /// iOS background limit applies: backgrounding pauses the
-  /// transfer; reopening resumes it (polling/watchdog clocks are
-  /// wall-clock, so a long background stay can trip the watchdog —
-  /// the card then shows failed with a Resume path via re-tap).
+  /// Start (or resume) downloading [result] to keep (0.2.37):
+  /// registers a Downloads-tab card and runs to completion.
+  /// Returns once peers are connecting; progress, failure and
+  /// completion are mirrored into [store] from the poll loop.
   Future<TorrentSession> startDownload(
     TorrentResult result, {
     required TorrentDownloadMeta meta,
     required SettingsStore store,
-    void Function(String status)? onStatus,
+    void Function(String)? onStatus,
   }) async {
-    final TorrentSession? current = activeSession.value;
-    if (current != null && current.result.infoHash == result.infoHash) {
-      await _registerDownload(current, meta, store);
-      if (current.progress.value.complete) {
-        await _finishDownload(current);
-        return current;
-      }
-      if (current.progress.value.paused) {
-        await resumeSession();
-      }
-      await _waitForPeers(current, onStatus);
-      return current;
-    }
-    await stopSession();
-
-    onStatus?.call('Getting torrent file…');
-    final TorrentModel model = await _resolveModel(result);
-    final Directory dir = await _dirFor(result.infoHash);
-    final int selected = _pickVideoFile(model);
-    final TorrentFileModel video = model.files[selected];
-    await _writeSessionFile(dir, result, video);
-
-    final TorrentSession session = TorrentSession(
-      result: result,
-      dirPath: dir.path,
-      fileName: video.path,
-      fileSize: video.length,
-    )..downloadOnly = true;
-    activeSession.value = session;
-    _model = model;
-    _selectedFileIndex = selected;
+    final bool wasActive =
+        activeSession.value?.result.infoHash.toLowerCase() ==
+        result.infoHash.toLowerCase();
+    final TorrentSession session = await _beginSession(
+      result,
+      onStatus: onStatus,
+    );
+    if (!wasActive) session.downloadOnly = true;
     await _registerDownload(session, meta, store);
-
-    onStatus?.call('Connecting to peers…');
-    try {
-      await _startTask(model, dir, selected);
-      _startPolling(session);
-    } catch (_) {
-      await stopSession();
-      rethrow;
-    }
-    if (session.progress.value.complete ||
-        _fileBytes(session.filePath) >= session.fileSize) {
+    if (session.isComplete) {
       await _finishDownload(session);
-      return session;
+    } else {
+      await _waitForPeers(session, onStatus: onStatus);
     }
-    await _waitForPeers(session, onStatus);
     return session;
   }
 
-  /// Wait until at least one peer is connected (or bytes are
-  /// flowing / file complete). Zero peers found for
-  /// [_zeroPeerTimeout] — or nobody connected within
-  /// [_bufferTimeout] — fails the download honestly.
+  Future<void> _waitForHead(
+    TorrentSession session, {
+    void Function(String)? onStatus,
+  }) async {
+    final DateTime start = DateTime.now();
+    final int target = session.fileSize < _bufferHeadBytes
+        ? session.fileSize
+        : _bufferHeadBytes;
+    while (true) {
+      final TorrentProgress p = session.progress.value;
+      if (p.complete || session.headBytes >= target) return;
+      final Duration elapsed = DateTime.now().difference(start);
+      final int secs = elapsed.inSeconds;
+      if (session.maxPeersFound == 0 &&
+          p.peers == 0 &&
+          p.downloadedBytes == 0 &&
+          elapsed >= _zeroPeerLimit) {
+        await stopSession();
+        throw const TorrentException(
+          'No peers found — trackers/DHT se koi peer nahi mila '
+          '(60s). Dobara try karo, ya dusri release chuno.',
+        );
+      }
+      if (elapsed >= _bufferLimit) {
+        await stopSession();
+        throw TorrentException(
+          'Peers connect nahi ho paye — found ${p.peersFound} · '
+          'connected ${p.peers} · ${p.percentLabel} buffered. '
+          'Dobara try karo, ya dusri release chuno.',
+        );
+      }
+      if (p.peers == 0 && p.downloadedBytes == 0) {
+        onStatus?.call(
+          'Connecting to peers… found ${p.peersFound} · '
+          'connected 0 · ${secs}s',
+        );
+      } else {
+        onStatus?.call(
+          'Buffering… ${p.percentLabel} · ${p.speedLabel} · '
+          '${p.peers} peers connected',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
   Future<void> _waitForPeers(
-    TorrentSession session,
-    void Function(String status)? onStatus,
-  ) async {
-    final DateTime started = DateTime.now();
+    TorrentSession session, {
+    void Function(String)? onStatus,
+  }) async {
+    final DateTime start = DateTime.now();
     while (true) {
       final TorrentProgress p = session.progress.value;
       if (p.complete || p.peers > 0 || p.downloadedBytes > 0) return;
-      if (_task == null && !p.paused) {
-        throw const TorrentException('Torrent stopped before peers connected.');
-      }
-      final Duration elapsed = DateTime.now().difference(started);
-      if (p.peersFound == 0 && elapsed > _zeroPeerTimeout) {
-        final String reason =
-            'No peers found — trackers/DHT gave nobody in 60s. '
-            'Dobara try karo, ya dusri release chuno.'
-            '${p.trackerSummary}';
+      final Duration elapsed = DateTime.now().difference(start);
+      final int secs = elapsed.inSeconds;
+      if (session.maxPeersFound == 0 && elapsed >= _zeroPeerLimit) {
+        const String reason =
+            'No peers found — trackers/DHT se koi peer nahi mila '
+            '(60s). Dobara try karo, ya dusri release chuno.';
         await _failDownload(session, reason);
-        throw TorrentException(reason);
+        throw const TorrentException(reason);
       }
-      if (elapsed > _bufferTimeout) {
+      if (elapsed >= _bufferLimit) {
         final String reason =
-            'Found ${p.peersFound} peers but none connected in '
-            '90s. Try a release with more seeders.${p.trackerSummary}';
+            'Peers connect nahi ho paye — found ${p.peersFound} · '
+            'connected 0. Dobara try karo, ya dusri release chuno.';
         await _failDownload(session, reason);
         throw TorrentException(reason);
       }
       onStatus?.call(
-        'Connecting to peers… found ${p.peersFound} · connected 0 '
-        '· ${elapsed.inSeconds}s${p.trackerSummary}',
+        'Connecting to peers… found ${p.peersFound} · '
+        'connected 0 · ${secs}s',
       );
       await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
+  void _startPolling(TorrentSession session) {
+    _pollTimer?.cancel();
+    DateTime lastMirror = DateTime.fromMillisecondsSinceEpoch(0);
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (
+      _,
+    ) async {
+      if (!identical(activeSession.value, session)) return;
+      final Map<String, dynamic>? st = await _engineStatus(
+        session.result.infoHash,
+      );
+      if (st == null || !identical(activeSession.value, session)) return;
+      final TorrentProgress prev = session.progress.value;
+      final int downloaded =
+          (st['downloadedBytes'] as num?)?.toInt() ?? prev.downloadedBytes;
+      final int total =
+          (st['totalBytes'] as num?)?.toInt() ?? session.fileSize;
+      final double fraction =
+          (st['fraction'] as num?)?.toDouble() ??
+          (total > 0 ? downloaded / total : 0);
+      final bool complete = st['complete'] == true || fraction >= 1.0;
+      session.headBytes =
+          (st['headBytes'] as num?)?.toInt() ?? session.headBytes;
+      final int foundNow = (st['peersFound'] as num?)?.toInt() ?? 0;
+      if (foundNow > session.maxPeersFound) {
+        session.maxPeersFound = foundNow;
+      }
+      if (downloaded > session.lastBytesSeen) {
+        session.lastBytesSeen = downloaded;
+        session.lastBytesAt = DateTime.now();
+      }
+      session.progress.value = TorrentProgress(
+        fraction: fraction.clamp(0.0, 1.0),
+        downloadedBytes: downloaded,
+        totalBytes: total > 0 ? total : session.fileSize,
+        speedBytesPerSec:
+            (st['speedBps'] as num?)?.toDouble() ?? 0,
+        peers: (st['peersConnected'] as num?)?.toInt() ?? 0,
+        peersFound: (st['peersFound'] as num?)?.toInt() ?? 0,
+        paused: st['paused'] == true,
+        complete: complete,
+      );
+      if (session.isDownload) {
+        unawaited(_syncDownloadStore(session));
+        if (DateTime.now().difference(lastMirror).inMilliseconds >=
+            1000) {
+          lastMirror = DateTime.now();
+          unawaited(_persistSession(session));
+        }
+        if (complete && !prev.complete) {
+          unawaited(_finishDownload(session));
+        } else if (!complete && !session.progress.value.paused) {
+          _watchdog(session);
+        }
+      } else if (complete && !prev.complete) {
+        unawaited(_persistSession(session));
+      }
+    });
+  }
+
+  /// A registered download that never finds peers must fail
+  /// honestly on its card instead of spinning forever.
+  void _watchdog(TorrentSession session) {
+    final TorrentProgress p = session.progress.value;
+    final DateTime now = DateTime.now();
+    final bool zeroPeers =
+        session.maxPeersFound == 0 &&
+        p.peers == 0 &&
+        p.downloadedBytes == 0 &&
+        now.difference(session.startedAt) >= _zeroPeerLimit;
+    final bool noConnect =
+        p.peers == 0 &&
+        p.downloadedBytes == 0 &&
+        now.difference(session.startedAt) >= _bufferLimit;
+    if (zeroPeers || noConnect) {
+      unawaited(
+        _failDownload(
+          session,
+          zeroPeers
+              ? 'No peers found — trackers/DHT se koi peer nahi mila.'
+              : 'Peers connect nahi ho paye — found ${p.peersFound} · '
+                    'connected 0.',
+        ),
+      );
+    }
+  }
+
+  Future<void> _failDownload(TorrentSession session, String reason) async {
+    final SettingsStore? store = session.store;
+    final String? key = session.storeKey;
+    await stopSession();
+    if (store != null && key != null) {
+      final Map<String, dynamic>? record = store.downloadRecordFor(key);
+      if (record != null) {
+        record['failReason'] = reason;
+        await store.setDownloadRecord(key, record);
+      }
+      await store.setDownloadStatus(key, 'failed');
+    }
+  }
+
+  /// Registered download reached 100%: keep the file, mark the
+  /// Downloads entry downloaded. A pure download session is
+  /// cleared (engine torrent removed, no indefinite seeding); a
+  /// streaming session keeps the engine serving the player until
+  /// [stopSession].
+  Future<void> _finishDownload(TorrentSession session) async {
+    final SettingsStore? store = session.store;
+    final String? key = session.storeKey;
+    await _persistSession(session);
+    if (store != null && key != null) {
+      await store.setDownloadProgress(
+        key,
+        1.0,
+        speedBps: 0,
+        bytesDone: session.fileSize,
+        bytesTotal: session.fileSize,
+        peers: 0,
+      );
+      await store.setDownloadStatus(key, 'downloaded');
+    }
+    if (session.downloadOnly && identical(activeSession.value, session)) {
+      await stopSession();
     }
   }
 
@@ -555,24 +840,186 @@ class TorrentService {
       'torrentUrl': result.torrentUrl,
       'seeders': result.seeders,
     });
-    final int have = _fileBytes(session.filePath);
+    final TorrentProgress p = session.progress.value;
     await store.setDownloadProgress(
       key,
-      session.fileSize > 0 ? (have / session.fileSize).clamp(0.0, 1.0) : 0,
-      bytesDone: have,
+      p.fraction,
+      bytesDone: p.downloadedBytes,
       bytesTotal: session.fileSize,
-      peers: session.progress.value.peers,
+      peers: p.peers,
     );
     await store.setDownloadStatus(
       key,
-      session.progress.value.paused ? 'paused' : 'downloading',
+      p.complete
+          ? 'downloaded'
+          : (p.paused ? 'paused' : 'downloading'),
     );
   }
 
-  /// Pause a torrent download from its Downloads card.
+  DateTime _lastStoreSync = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Mirror a registered download's progress into the store for
+  /// the Downloads card (throttled to 1 write/sec).
+  Future<void> _syncDownloadStore(TorrentSession session) async {
+    final SettingsStore? store = session.store;
+    final String? key = session.storeKey;
+    if (store == null || key == null) return;
+    final TorrentProgress p = session.progress.value;
+    final DateTime now = DateTime.now();
+    if (now.difference(_lastStoreSync) < const Duration(seconds: 1) &&
+        !p.complete) {
+      return;
+    }
+    _lastStoreSync = now;
+    await store.setDownloadProgress(
+      key,
+      p.fraction,
+      speedBps: p.paused ? 0 : p.speedBytesPerSec,
+      bytesDone: p.downloadedBytes,
+      bytesTotal: p.totalBytes,
+      peers: p.peers,
+    );
+  }
+
+  Future<void> _persistSession(TorrentSession session) async {
+    try {
+      final TorrentProgress p = session.progress.value;
+      await File('${session.dirPath}/session.json').writeAsString(
+        jsonEncode(<String, dynamic>{
+          'infoHash': session.result.infoHash,
+          'title': session.result.title,
+          'source': session.result.source,
+          'fileName': session.fileName,
+          'fileSize': session.fileSize,
+          'downloadedBytes': p.downloadedBytes,
+          'complete': p.complete,
+        }),
+        flush: true,
+      );
+    } catch (_) {}
+  }
+
+  /// Loopback stream URL for mpv (engine serves Range/206).
+  String streamUrlFor(TorrentSession session) {
+    final int? port = _enginePort;
+    if (port == null) {
+      throw const TorrentException(
+        'Torrent engine could not start — try again.',
+      );
+    }
+    return 'http://127.0.0.1:$port/stream/${session.result.infoHash}';
+  }
+
+  /// Pause the active session (player backgrounded / Downloads
+  /// pause). Files stay; [resumeSession] continues.
+  Future<void> pauseSession() async {
+    final TorrentSession? session = activeSession.value;
+    if (session == null || session.isComplete) return;
+    await _enginePostQuiet(
+      '/torrents/${session.result.infoHash}/pause',
+      <String, dynamic>{},
+    );
+    final TorrentProgress p = session.progress.value;
+    session.progress.value = TorrentProgress(
+      fraction: p.fraction,
+      downloadedBytes: p.downloadedBytes,
+      totalBytes: p.totalBytes,
+      speedBytesPerSec: 0,
+      peers: 0,
+      peersFound: p.peersFound,
+      paused: true,
+      complete: p.complete,
+    );
+    if (session.isDownload &&
+        session.store != null &&
+        session.storeKey != null) {
+      await session.store!.setDownloadStatus(session.storeKey!, 'paused');
+    }
+    await _persistSession(session);
+  }
+
+  Future<void> resumeSession() async {
+    final TorrentSession? session = activeSession.value;
+    if (session == null || session.isComplete) return;
+    await _enginePostQuiet(
+      '/torrents/${session.result.infoHash}/resume',
+      <String, dynamic>{
+        'magnet': session.result.magnet,
+        'downloadDir': session.dirPath,
+        'extraTrackers': extraHttpTrackers,
+      },
+    );
+    session.startedAt = DateTime.now();
+    session.lastBytesAt = DateTime.now();
+    final TorrentProgress p = session.progress.value;
+    session.progress.value = TorrentProgress(
+      fraction: p.fraction,
+      downloadedBytes: p.downloadedBytes,
+      totalBytes: p.totalBytes,
+      speedBytesPerSec: p.speedBytesPerSec,
+      peers: p.peers,
+      peersFound: p.peersFound,
+      paused: false,
+      complete: p.complete,
+    );
+    if (session.isDownload &&
+        session.store != null &&
+        session.storeKey != null) {
+      await session.store!.setDownloadStatus(
+        session.storeKey!,
+        'downloading',
+      );
+    }
+  }
+
+  /// Stop the active session. Partial files stay on disk
+  /// (resumable) unless [deleteFiles].
+  Future<void> stopSession({bool deleteFiles = false}) async {
+    _sessionGeneration++;
+    final TorrentSession? session = activeSession.value;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    activeSession.value = null;
+    if (session != null) {
+      await _persistSession(session);
+      await _enginePostQuiet(
+        '/torrents/${session.result.infoHash}/remove',
+        <String, dynamic>{'deleteFiles': deleteFiles},
+      );
+      if (deleteFiles) {
+        try {
+          await Directory(session.dirPath).delete(recursive: true);
+        } catch (_) {}
+      }
+      // Registered download stopped (another torrent took over,
+      // cancel): its Downloads card goes 'paused' (resumable), or
+      // disappears entirely when files were deleted.
+      if (session.isDownload &&
+          session.store != null &&
+          session.storeKey != null) {
+        final SettingsStore store = session.store!;
+        final String key = session.storeKey!;
+        if (deleteFiles) {
+          await store.removeDownloadRecord(key);
+          await store.removeDownload(key);
+        } else if (!session.progress.value.complete) {
+          await store.setDownloadStatus(key, 'paused');
+        }
+      }
+    }
+    // NOTE: the session's progress notifier is deliberately NOT
+    // disposed here — a widget may still hold a listener on it
+    // until the next frame rebuilds after activeSession became
+    // null. Dropping the reference lets it be collected.
+  }
+
+  // ------------------------------------------- Downloads-tab torrent cards
+
+  /// Pause a registered torrent download from its Downloads card.
   Future<void> pauseTorrentDownload(String infoHash) async {
     final TorrentSession? session = activeSession.value;
-    if (session != null && session.result.infoHash == infoHash) {
+    if (session != null &&
+        session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
       await pauseSession();
     }
   }
@@ -586,7 +1033,8 @@ class TorrentService {
     SettingsStore store,
   ) async {
     final TorrentSession? session = activeSession.value;
-    if (session != null && session.result.infoHash == infoHash) {
+    if (session != null &&
+        session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
       if (session.progress.value.paused) await resumeSession();
       return;
     }
@@ -597,7 +1045,8 @@ class TorrentService {
       source: record['source'] as String? ?? 'Torrent',
       title: record['torrentTitle'] as String? ?? 'Torrent',
       infoHash: infoHash,
-      magnet: record['magnet'] as String? ?? 'magnet:?xt=urn:btih:$infoHash',
+      magnet:
+          record['magnet'] as String? ?? 'magnet:?xt=urn:btih:$infoHash',
       torrentUrl: record['torrentUrl'] as String?,
       seeders: (record['seeders'] as num?)?.toInt() ?? 0,
       leechers: 0,
@@ -621,14 +1070,15 @@ class TorrentService {
   }
 
   /// Delete a torrent download from its Downloads card: stops the
-  /// session/seeding when active, deletes the kept file and the
+  /// session when active, deletes the kept file and the
   /// Downloads entry.
   Future<void> removeTorrentDownload(
     String infoHash,
     SettingsStore store,
   ) async {
     final TorrentSession? session = activeSession.value;
-    if (session != null && session.result.infoHash == infoHash) {
+    if (session != null &&
+        session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
       await stopSession(deleteFiles: true);
       return;
     }
@@ -638,628 +1088,123 @@ class TorrentService {
     await store.removeDownload(key);
   }
 
-  /// The loopback URL mpv should open for [session].
-  String streamUrlFor(TorrentSession session) {
-    final TorrentStreamServer? server = _server;
-    if (server == null || !server.isRunning) {
-      throw const TorrentException('Torrent server is not running.');
-    }
-    return server.url;
-  }
+  // ------------------------------------------------------------ disk state
 
-  /// UI pause: STOP the task (never pause() — it stalls forever)
-  /// and keep the state file + partial file. The server keeps
-  /// serving what is on disk; mpv buffers when it runs out.
-  Future<void> pauseSession() async {
-    final TorrentSession? session = activeSession.value;
-    if (session == null || session.progress.value.paused) return;
-    await _stopTask();
-    final TorrentProgress p = session.progress.value;
-    session.progress.value = TorrentProgress(
-      fraction: p.fraction,
-      downloadedBytes: p.downloadedBytes,
-      totalBytes: p.totalBytes,
-      speedBytesPerSec: 0,
-      peers: 0,
-      peersFound: p.peersFound,
-      paused: true,
-      complete: p.complete,
-    );
-    if (session.isDownload &&
-        session.store != null &&
-        session.storeKey != null) {
-      await session.store!.setDownloadStatus(session.storeKey!, 'paused');
-    }
-  }
-
-  /// UI resume: a NEW task on the same directory — fast resume from
-  /// the StateFileV2 state file. The server is rebound to the new
-  /// task (its closures read the live task, not a captured one).
-  Future<void> resumeSession() async {
-    final TorrentSession? session = activeSession.value;
-    if (session == null || !session.progress.value.paused) return;
-    final TorrentModel? model = _model;
-    if (model == null) {
-      throw const TorrentException(
-        'Torrent state was lost — tap the torrent again to restart it.',
-      );
-    }
-    final Directory dir = Directory(session.dirPath);
-    await _startTask(model, dir, _selectedFileIndex);
-    final TorrentProgress p = session.progress.value;
-    session.progress.value = TorrentProgress(
-      fraction: p.fraction,
-      downloadedBytes: p.downloadedBytes,
-      totalBytes: p.totalBytes,
-      speedBytesPerSec: 0,
-      peers: 0,
-      peersFound: p.peersFound,
-      paused: false,
-      complete: p.complete,
-    );
-    if (session.isDownload &&
-        session.store != null &&
-        session.storeKey != null) {
-      await session.store!.setDownloadStatus(session.storeKey!, 'downloading');
-    }
-  }
-
-  /// Stop the active session entirely. With [deleteFiles], the
-  /// partial download is removed from disk too.
-  Future<void> stopSession({bool deleteFiles = false}) async {
-    _sessionGeneration++;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    await _stopTask();
-    final TorrentStreamServer? server = _server;
-    _server = null;
-    await server?.stop();
-    final TorrentSession? session = activeSession.value;
-    activeSession.value = null;
-    _model = null;
-    if (deleteFiles && session != null) {
-      try {
-        final Directory dir = Directory(session.dirPath);
-        if (await dir.exists()) await dir.delete(recursive: true);
-      } catch (_) {}
-    }
-    // Registered download stopped (another torrent took over,
-    // server switch, cancel): its Downloads card goes 'paused'
-    // (resumable), or disappears entirely when files were deleted.
-    if (session != null &&
-        session.isDownload &&
-        session.store != null &&
-        session.storeKey != null) {
-      final SettingsStore store = session.store!;
-      final String key = session.storeKey!;
-      if (deleteFiles) {
-        await store.removeDownloadRecord(key);
-        await store.removeDownload(key);
-      } else if (!session.progress.value.complete) {
-        await store.setDownloadStatus(key, 'paused');
-      }
-    }
-    // NOTE: the session's progress notifier is deliberately NOT
-    // disposed here — a widget may still hold a listener on it
-    // until the next frame rebuilds after activeSession became
-    // null (disposing a listened-to ChangeNotifier trips a debug
-    // assert on removeListener). It is a small object; dropping
-    // the reference lets it be collected once the UI lets go.
-  }
-
-  /// A partial download left on disk for [infoHash] (paused session
-  /// or killed app), or null when there is nothing to resume.
-  Future<TorrentPartial?> partialFor(String infoHash) async {
+  /// Directory for [infoHash] WITHOUT creating it (read paths
+  /// must not resurrect a deleted download's folder).
+  Future<Directory> _existingDirFor(String infoHash) async {
     final Directory base = await _torrentsDir();
-    final Directory dir = Directory('${base.path}/${_sanitize(infoHash)}');
-    final File meta = File('${dir.path}/session.json');
-    if (!await meta.exists()) return null;
+    return Directory('${base.path}/${_sanitize(infoHash)}');
+  }
+
+  Future<Map<String, dynamic>?> _readSessionJson(String infoHash) async {
     try {
-      final Map<String, dynamic> json =
-          jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
-      final String fileName = json['fileName'] as String? ?? '';
-      final int fileSize = (json['fileSize'] as num?)?.toInt() ?? 0;
-      if (fileName.isEmpty || fileSize <= 0) return null;
-      final File video = File('${dir.path}/$fileName');
-      if (!await video.exists()) return null;
-      final int have = await video.length();
-      if (have <= 0) return null;
-      // A complete file with no state file is a finished download,
-      // not a partial — the player can open it directly; the
-      // torrent section treats it as complete via [isDownloaded].
+      final Directory dir = await _existingDirFor(infoHash);
+      final File f = File('${dir.path}/session.json');
+      if (!await f.exists()) return null;
+      final Object? decoded = jsonDecode(await f.readAsString());
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return null;
+  }
+
+  /// Partial download on disk for [infoHash], if any. Prefers the
+  /// engine-reported downloadedBytes persisted in session.json —
+  /// on-disk file length lies when storage preallocates. Falls
+  /// back to file length for pre-0.2.39 partials.
+  Future<TorrentPartial?> partialFor(String infoHash) async {
+    final TorrentSession? session = activeSession.value;
+    if (session != null &&
+        session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
+      final TorrentProgress p = session.progress.value;
+      if (p.complete || p.downloadedBytes <= 0) return null;
       return TorrentPartial(
         infoHash: infoHash,
-        fileName: fileName,
-        fileSize: fileSize,
-        downloadedBytes: have,
+        fileName: session.fileName,
+        fileSize: session.fileSize,
+        downloadedBytes: p.downloadedBytes,
       );
-    } catch (_) {
-      return null;
     }
+    final Map<String, dynamic>? saved = await _readSessionJson(infoHash);
+    if (saved == null) return null;
+    final String fileName = (saved['fileName'] as String?) ?? '';
+    final int fileSize = (saved['fileSize'] as num?)?.toInt() ?? 0;
+    if (fileName.isEmpty || fileSize <= 0) return null;
+    if (saved['complete'] == true) return null;
+    int downloaded = (saved['downloadedBytes'] as num?)?.toInt() ?? 0;
+    if (downloaded <= 0) {
+      final Directory dir = await _existingDirFor(infoHash);
+      final File f = File('${dir.path}/$fileName');
+      if (await f.exists()) downloaded = await f.length();
+    }
+    if (downloaded <= 0 || downloaded >= fileSize) return null;
+    return TorrentPartial(
+      infoHash: infoHash,
+      fileName: fileName,
+      fileSize: fileSize,
+      downloadedBytes: downloaded,
+    );
   }
 
-  /// True when [infoHash] has a fully-downloaded video file on disk.
+  /// True when the torrent's video file is fully on disk.
   Future<bool> isDownloaded(String infoHash) async {
-    final TorrentPartial? partial = await partialFor(infoHash);
-    if (partial == null) return false;
-    return partial.downloadedBytes >= partial.fileSize;
-  }
-
-  /// Local file URL for a fully-downloaded torrent (offline play).
-  /// Null unless [isDownloaded] is true.
-  Future<String?> localFileUrl(String infoHash) async {
-    final TorrentPartial? partial = await partialFor(infoHash);
-    if (partial == null || partial.downloadedBytes < partial.fileSize) {
-      return null;
+    final TorrentSession? session = activeSession.value;
+    if (session != null &&
+        session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
+      return session.isComplete;
     }
-    return 'file://${(await _dirFor(infoHash)).path}/${partial.fileName}';
+    final Map<String, dynamic>? saved = await _readSessionJson(infoHash);
+    if (saved == null) return false;
+    final String fileName = (saved['fileName'] as String?) ?? '';
+    final int fileSize = (saved['fileSize'] as num?)?.toInt() ?? 0;
+    if (fileName.isEmpty || fileSize <= 0) return false;
+    final Directory dir = await _existingDirFor(infoHash);
+    final File f = File('${dir.path}/$fileName');
+    if (!await f.exists()) return false;
+    // 0.2.39 sessions persist the engine's complete flag — trust
+    // it either way (preallocated length lies).
+    if (saved.containsKey('complete')) return saved['complete'] == true;
+    // Pre-0.2.39 sessions have no flag: full length = complete
+    // (the old engine never preallocated).
+    return await f.length() >= fileSize;
   }
 
-  /// Delete a partial (or complete) torrent download from disk.
+  /// file:// URL of the downloaded video, for offline play.
+  Future<String?> localFileUrl(String infoHash) async {
+    final Map<String, dynamic>? saved = await _readSessionJson(infoHash);
+    final String fileName = (saved?['fileName'] as String?) ?? '';
+    if (fileName.isEmpty) return null;
+    final Directory dir = await _existingDirFor(infoHash);
+    final File f = File('${dir.path}/$fileName');
+    if (!await f.exists()) return null;
+    return f.uri.toString();
+  }
+
+  /// Delete a downloaded/partial torrent's files from disk.
   Future<void> removeDownload(String infoHash) async {
     final TorrentSession? session = activeSession.value;
-    if (session != null && session.result.infoHash == infoHash) {
+    if (session != null &&
+        session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
       await stopSession(deleteFiles: true);
       return;
     }
+    await _enginePostQuiet('/torrents/$infoHash/remove', <String, dynamic>{
+      'deleteFiles': true,
+    });
+    final Directory dir = await _dirFor(infoHash);
     try {
-      final Directory dir = Directory(
-        '${(await _torrentsDir()).path}/${_sanitize(infoHash)}',
-      );
-      if (await dir.exists()) await dir.delete(recursive: true);
+      await dir.delete(recursive: true);
     } catch (_) {}
   }
 
   void dispose() {
     _pollTimer?.cancel();
-    _pollTimer = null;
-    unawaited(_stopTask());
-    unawaited(_server?.stop());
-    activeSession.value = null;
-    _client.close();
-  }
-
-  // ------------------------------------------------------------ internals
-
-  Future<TorrentModel> _resolveModel(TorrentResult result) async {
-    if (result.torrentUrl != null && result.torrentUrl!.isNotEmpty) {
-      try {
-        final http.Response resp = await _client
-            .get(
-              Uri.parse(result.torrentUrl!),
-              headers: <String, String>{'User-Agent': 'AniBee/0.2.37'},
-            )
-            .timeout(const Duration(seconds: 20));
-        if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-          return TorrentParser.parseBytes(resp.bodyBytes);
-        }
-      } catch (_) {
-        // Fall through to the magnet when the .torrent fetch fails.
-      }
-    }
-    return _modelFromMagnet(result.magnet);
-  }
-
-  /// Magnet-only results (AnimeTosho without a dllink): fetch the
-  /// info dictionary via BEP 9 (DHT + the magnet's trackers). The
-  /// downloader handles its own tracker announces; bounded by a
-  /// timeout so a dead magnet fails honestly instead of hanging.
-  Future<TorrentModel> _modelFromMagnet(String magnet) async {
-    final MetadataDownloader downloader;
-    try {
-      downloader = MetadataDownloader.fromMagnet(magnet);
-    } catch (e) {
-      debugPrint('Bad magnet link: $e');
-      throw const TorrentException(
-        'This magnet link is not valid — try another release.',
-      );
-    }
-    final Completer<TorrentModel> done = Completer<TorrentModel>();
-    final listener = downloader.createListener();
-    listener.on<MetaDataDownloadComplete>((MetaDataDownloadComplete event) {
-      if (done.isCompleted) return;
-      try {
-        final Object decoded = decode(Uint8List.fromList(event.data));
-        final TorrentModel model = TorrentParser.parseFromMap(<String, dynamic>{
-          'info': Map<String, dynamic>.from(decoded as Map),
-        });
-        done.complete(model);
-      } catch (e) {
-        debugPrint('Could not read torrent metadata: $e');
-        done.completeError(
-          const TorrentException(
-            'Could not read this torrent — try another release.',
-          ),
-        );
-      }
-    });
-    try {
+    unawaited(stopSession());
+    if (_enginePort != null) {
       unawaited(
-        Future<void>(() async {
-          try {
-            await downloader.startDownload();
-          } catch (_) {
-            // A failed metadata fetch surfaces as the timeout below.
-          }
-        }),
+        _channel.invokeMethod<void>('stop').catchError((_) {}),
       );
-      return await done.future.timeout(_metadataTimeout);
-    } on TimeoutException {
-      throw const TorrentException(
-        'No peers answered for this magnet — try another release.',
-      );
-    } finally {
-      try {
-        await downloader.stop();
-      } catch (_) {}
     }
-  }
-
-  /// Index of the video file to download: largest file with a video
-  /// extension; when the torrent has no video extension at all, the
-  /// largest file overall. Pure — unit-tested via [pickVideoFile].
-  static int pickVideoFile(TorrentModel model) => _pickVideoFile(model);
-
-  /// Whether an async engine error during start is non-fatal.
-  /// Socket failures from discovery sockets (UPnP/NAT-PMP/DHT/
-  /// trackers) must never kill the session — HTTP trackers alone
-  /// can still find peers (0.2.38 phone crash). Pure — unit-tested.
-  @visibleForTesting
-  static bool isNonFatalStartError(Object error) => error is SocketException;
-
-  /// Plain-language start failure for the UI. Raw exception text
-  /// (SocketException, errno, addresses) goes to logs only, never
-  /// to the user. Pure — unit-tested.
-  @visibleForTesting
-  static String startFailureMessage(Object error) =>
-      'Torrent could not start — peers se connect nahi ho paya. '
-      'Dobara try karo, ya dusri release chuno.';
-
-  static int _pickVideoFile(TorrentModel model) {
-    int best = -1;
-    int bestSize = -1;
-    for (int i = 0; i < model.files.length; i++) {
-      final TorrentFileModel f = model.files[i];
-      final String lower = f.path.toLowerCase();
-      if (!_videoExtensions.any(lower.endsWith)) continue;
-      if (f.length > bestSize) {
-        bestSize = f.length;
-        best = i;
-      }
-    }
-    if (best >= 0) return best;
-    // No video extension — largest file overall.
-    for (int i = 0; i < model.files.length; i++) {
-      if (model.files[i].length > bestSize) {
-        bestSize = model.files[i].length;
-        best = i;
-      }
-    }
-    return best < 0 ? 0 : best;
-  }
-
-  Future<void> _writeSessionFile(
-    Directory dir,
-    TorrentResult result,
-    TorrentFileModel video,
-  ) async {
-    final File meta = File('${dir.path}/session.json');
-    await meta.writeAsString(
-      jsonEncode(<String, dynamic>{
-        'infoHash': result.infoHash,
-        'title': result.title,
-        'source': result.source,
-        'fileName': video.path,
-        'fileSize': video.length,
-      }),
-    );
-  }
-
-  /// Create + start a task on [dir]. Engine start runs inside
-  /// `runZonedGuarded` with a timeout so a hang or stray async
-  /// error cannot wedge the session. Socket errors from the
-  /// engine's discovery sockets (UPnP/NAT-PMP/DHT/trackers) are
-  /// NON-FATAL — logged only, start continues and HTTP trackers
-  /// still get their chance (0.2.38: an UPnP SSDP multicast
-  /// failure on iOS surfaced as "Torrent engine crashed while
-  /// starting (SocketException...)" and killed the session
-  /// before any tracker announce). Any other zone error, and any
-  /// start failure, surfaces as a plain-language [TorrentException]
-  /// — raw exception text never reaches the user.
-  Future<void> _startTask(
-    TorrentModel model,
-    Directory dir,
-    int selectedFile,
-  ) async {
-    final TorrentTask task = TorrentTask.newTask(
-      model,
-      dir.path,
-      true,
-      null,
-      null,
-      SequentialConfig.forVideoStreaming(),
-    );
-    if (model.files.length > 1) {
-      task.applySelectedFiles(<int>[selectedFile]);
-    }
-    final int gen = _sessionGeneration;
-    Object? zoneError;
-    try {
-      await runZonedGuarded<Future<void>>(
-        () async {
-          await task.start().timeout(_startTimeout);
-        },
-        (Object error, StackTrace stack) {
-          if (isNonFatalStartError(error)) {
-            debugPrint('Torrent engine socket error (ignored): $error');
-            return;
-          }
-          zoneError ??= error;
-        },
-      );
-    } on TimeoutException {
-      try {
-        await task.stop();
-      } catch (_) {}
-      throw const TorrentException(
-        'Torrent engine timed out while starting — try again.',
-      );
-    } catch (e) {
-      try {
-        await task.stop();
-      } catch (_) {}
-      debugPrint('Torrent engine failed to start: $e');
-      throw TorrentException(startFailureMessage(e));
-    }
-    if (zoneError != null) {
-      try {
-        await task.stop();
-      } catch (_) {}
-      debugPrint('Torrent engine crashed while starting: $zoneError');
-      throw TorrentException(startFailureMessage(zoneError!));
-    }
-    // Cancelled mid-start (generation moved): stop this task
-    // instead of letting it become the live one.
-    if (gen != _sessionGeneration) {
-      try {
-        await task.stop();
-      } catch (_) {}
-      throw const TorrentException('Torrent stopped before it started.');
-    }
-    _task = task;
-    // Extra public HTTP trackers (0.2.37): the torrent's own list
-    // is mostly UDP, which mobile networks/iOS often filter. HTTP
-    // announce is plain TCP and works wherever the app itself can
-    // reach the internet. Skip any already in the torrent.
-    final Set<String> existingHosts = model.announces
-        .map((Uri u) => u.host)
-        .toSet();
-    for (final String tracker in extraHttpTrackers) {
-      final Uri uri = Uri.parse(tracker);
-      if (existingHosts.contains(uri.host)) continue;
-      try {
-        task.startAnnounceUrl(uri, model.infoHashBuffer);
-      } catch (_) {
-        // One bad tracker must not kill the session.
-      }
-    }
-    final TorrentSession? session = activeSession.value;
-    if (session != null) {
-      session.startedAt = DateTime.now();
-      session.lastBytesAt = DateTime.now();
-      session.lastBytesSeen = _fileBytes(session.filePath);
-    }
-  }
-
-  Future<void> _stopTask() async {
-    final TorrentTask? task = _task;
-    _task = null;
-    if (task == null) return;
-    try {
-      await task.stop().timeout(const Duration(seconds: 10));
-    } catch (_) {}
-  }
-
-  Future<void> _startServer(TorrentSession session) async {
-    // Closures read the LIVE task/file, not a captured one — resume
-    // creates a new task and the server follows it automatically.
-    final TorrentStreamServer server = TorrentStreamServer(
-      file: File(session.filePath),
-      totalBytes: session.fileSize,
-      availableBytes: () => _fileBytes(session.filePath),
-      onSeekBeyondBuffer: (int offset) {
-        try {
-          _task?.setPlaybackPosition(offset);
-        } catch (_) {}
-      },
-    );
-    _server = server;
-    await server.start();
-  }
-
-  DateTime _lastStoreSync = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _lastDhtRequest = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _lastReannounce = DateTime.fromMillisecondsSinceEpoch(0);
-
-  void _startPolling(TorrentSession session) {
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      final TorrentTask? task = _task;
-      final TorrentProgress old = session.progress.value;
-      if (task == null) {
-        if (!old.paused) {
-          session.progress.value = TorrentProgress(
-            fraction: old.fraction,
-            downloadedBytes: old.downloadedBytes,
-            totalBytes: old.totalBytes,
-            speedBytesPerSec: 0,
-            peers: 0,
-            peersFound: old.peersFound,
-            paused: old.paused,
-            complete: old.complete,
-          );
-        }
-        return;
-      }
-      final int downloaded = _fileBytes(session.filePath);
-      // currentDownloadSpeed is KB/s (see SpeedCalculator).
-      final double speed = task.currentDownloadSpeed * 1024;
-      final double fraction = session.fileSize > 0
-          ? (downloaded / session.fileSize).clamp(0.0, 1.0)
-          : 0;
-      final bool complete = fraction >= 1.0 || task.progress >= 1.0;
-      final TorrentProgress progress = TorrentProgress(
-        fraction: fraction,
-        downloadedBytes: downloaded,
-        totalBytes: session.fileSize,
-        speedBytesPerSec: speed < 0 ? 0 : speed,
-        peers: task.connectedPeersNumber,
-        peersFound: task.allPeersNumber,
-        trackerLines: task.trackerDiagnostics.entries
-            .map((MapEntry<String, String> e) => '${e.key}: ${e.value}')
-            .toList(),
-        paused: old.paused,
-        complete: complete,
-      );
-      session.progress.value = progress;
-      if (downloaded > session.lastBytesSeen) {
-        session.lastBytesSeen = downloaded;
-        session.lastBytesAt = DateTime.now();
-      }
-      // Keep asking DHT for peers while nobody is connected (the
-      // bootstrap announce can be skipped when it times out).
-      final DateTime now = DateTime.now();
-      if (!complete &&
-          !old.paused &&
-          progress.peers == 0 &&
-          now.difference(_lastDhtRequest) > const Duration(seconds: 15)) {
-        _lastDhtRequest = now;
-        try {
-          task.requestPeersFromDHT();
-        } catch (_) {}
-      }
-      // 0.2.38: while nobody is connected, re-announce trackers
-      // every 25s — fresh peer lists keep arriving instead of one
-      // announce at start + a 30-minute interval. In-flight
-      // announces are not stacked (engine guard).
-      if (!complete &&
-          !old.paused &&
-          progress.peers == 0 &&
-          now.difference(_lastReannounce) > const Duration(seconds: 25)) {
-        _lastReannounce = now;
-        try {
-          task.reannounceTrackers();
-        } catch (_) {}
-      }
-      if (session.isDownload) {
-        unawaited(_syncDownloadStore(session, progress));
-        if (complete && !old.complete) {
-          unawaited(_finishDownload(session));
-        } else if (!complete && !old.paused) {
-          _watchdog(session, progress);
-        }
-      }
-    });
-  }
-
-  /// Mirror a registered download's progress into the store for
-  /// the Downloads card (throttled to 1 write/sec).
-  Future<void> _syncDownloadStore(
-    TorrentSession session,
-    TorrentProgress progress,
-  ) async {
-    final SettingsStore? store = session.store;
-    final String? key = session.storeKey;
-    if (store == null || key == null) return;
-    final DateTime now = DateTime.now();
-    if (now.difference(_lastStoreSync) < const Duration(seconds: 1) &&
-        !progress.complete) {
-      return;
-    }
-    _lastStoreSync = now;
-    await store.setDownloadProgress(
-      key,
-      progress.fraction,
-      speedBps: progress.paused ? 0 : progress.speedBytesPerSec,
-      bytesDone: progress.downloadedBytes,
-      bytesTotal: progress.totalBytes,
-      peers: progress.peers,
-    );
-  }
-
-  /// A registered download that discovers nobody (or connects to
-  /// nobody and downloads nothing) must fail honestly with the
-  /// diagnosis on its Downloads card, never spin forever.
-  void _watchdog(TorrentSession session, TorrentProgress progress) {
-    final DateTime now = DateTime.now();
-    final bool zeroPeers =
-        progress.peersFound == 0 &&
-        progress.peers == 0 &&
-        progress.downloadedBytes == 0 &&
-        now.difference(session.startedAt) > _zeroPeerTimeout;
-    final bool stalled =
-        progress.downloadedBytes == 0 &&
-        now.difference(session.startedAt) > _bufferTimeout;
-    if (!zeroPeers && !stalled) return;
-    final String reason = zeroPeers
-        ? 'No peers found — trackers/DHT gave nobody in 60s. '
-              'Dobara try karo, ya dusri release chuno.'
-        : 'Found ${progress.peersFound} peers but none connected '
-              'in 90s. Try another release.';
-    unawaited(_failDownload(session, reason));
-  }
-
-  Future<void> _failDownload(TorrentSession session, String reason) async {
-    final SettingsStore? store = session.store;
-    final String? key = session.storeKey;
-    await stopSession();
-    if (store != null && key != null) {
-      final Map<String, dynamic>? record = store.downloadRecordFor(key);
-      if (record != null) {
-        record['failReason'] = reason;
-        await store.setDownloadRecord(key, record);
-      }
-      await store.setDownloadStatus(key, 'failed');
-    }
-  }
-
-  /// Registered download reached 100%: keep the file, mark the
-  /// Downloads entry downloaded, stop seeding (task stop). The
-  /// session/server stay up only when the player is using them —
-  /// a pure download session is cleared.
-  Future<void> _finishDownload(TorrentSession session) async {
-    final SettingsStore? store = session.store;
-    final String? key = session.storeKey;
-    await _stopTask();
-    if (store != null && key != null) {
-      await store.setDownloadProgress(
-        key,
-        1.0,
-        speedBps: 0,
-        bytesDone: session.fileSize,
-        bytesTotal: session.fileSize,
-        peers: 0,
-      );
-      await store.setDownloadStatus(key, 'downloaded');
-    }
-    if (activeSession.value == session && session.downloadOnly) {
-      _pollTimer?.cancel();
-      _pollTimer = null;
-      final TorrentStreamServer? server = _server;
-      _server = null;
-      await server?.stop();
-      activeSession.value = null;
-      _model = null;
-    }
-  }
-
-  static int _fileBytes(String path) {
-    try {
-      final File f = File(path);
-      if (!f.existsSync()) return 0;
-      return f.lengthSync();
-    } catch (_) {
-      return 0;
-    }
+    _client.close();
   }
 }

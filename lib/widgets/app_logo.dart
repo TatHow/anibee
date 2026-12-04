@@ -32,6 +32,9 @@ class AppLogo extends StatelessWidget {
         width: size,
         height: size,
         fit: BoxFit.cover,
+        // Decode at display size, not full logo resolution.
+        cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
+        gaplessPlayback: true,
         loadingBuilder:
             (
               BuildContext context,

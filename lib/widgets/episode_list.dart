@@ -4,6 +4,8 @@ import '../models.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import 'episode_card.dart';
+import 'motion.dart';
+import 'polish.dart';
 import 'premium_picker.dart';
 
 /// Episode list (user rules 01:44 + 01:45; refs in the goal files/):
@@ -286,10 +288,13 @@ class _EpisodeSectionState extends State<EpisodeSection> {
             ],
           ),
         ),
-        if (_gridMode)
-          _buildGrid(isDark, card, primaryText, secondaryText, accent)
-        else
-          _buildCards(),
+        // Grid <-> cards / range / filter swaps fade instead of
+        // snapping (keys inside the builders identify the content).
+        FadeSwap(
+          child: _gridMode
+              ? _buildGrid(isDark, card, primaryText, secondaryText, accent)
+              : _buildCards(),
+        ),
         if (widget.anime.nextEpisode != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
@@ -313,6 +318,8 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                       'Episode ${widget.anime.nextEpisode} in '
                       '${widget.anime.nextEpisodeIn} · '
                       '${widget.anime.nextEpisodeAt}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: primaryText,
                         fontSize: 13,
@@ -408,10 +415,12 @@ class _EpisodeSectionState extends State<EpisodeSection> {
             card: card,
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
+                isDense: true,
                 value: _audioFilter,
                 icon: Icon(
                   Icons.keyboard_arrow_down_rounded,
                   color: secondaryText,
+                  size: 18,
                 ),
                 style: TextStyle(color: primaryText, fontSize: 13),
                 dropdownColor: card,
@@ -459,22 +468,18 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                 fillColor: card,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 12,
-                  vertical: 10,
+                  vertical: 11,
                 ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
                   borderSide: BorderSide(
-                    color: isDark
-                        ? const Color(0xFF3A3A48)
-                        : const Color(0xFFD5D5DE),
+                    color: isDark ? AppTheme.trackDark : AppTheme.trackLight,
                   ),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
                   borderSide: BorderSide(
-                    color: isDark
-                        ? const Color(0xFF3A3A48)
-                        : const Color(0xFFD5D5DE),
+                    color: isDark ? AppTheme.trackDark : AppTheme.trackLight,
                   ),
                 ),
                 focusedBorder: OutlineInputBorder(
@@ -506,6 +511,7 @@ class _EpisodeSectionState extends State<EpisodeSection> {
     final String? status = widget.store.downloadStatus[key];
     final String? choice = await showModalBottomSheet<String>(
       context: context,
+      sheetAnimationStyle: AppMotion.sheetStyle,
       backgroundColor: sheetBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -517,16 +523,7 @@ class _EpisodeSectionState extends State<EpisodeSection> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               const SizedBox(height: 8),
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF3A3A48),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
+              const SheetHandle(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
                 child: Text(
@@ -535,16 +532,29 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                   ep.title == 'Episode ${ep.number}'
                       ? 'Episode ${ep.number}'
                       : 'Episode ${ep.number} · ${ep.title}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: primaryText,
-                    fontSize: 16,
+                    fontSize: 18,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
               ),
               ListTile(
-                leading: Icon(Icons.play_arrow_rounded, color: accent),
-                title: Text('Play', style: TextStyle(color: primaryText)),
+                leading: Icon(
+                  Icons.play_arrow_rounded,
+                  color: accent,
+                  size: 22,
+                ),
+                title: Text(
+                  'Play',
+                  style: TextStyle(
+                    color: primaryText,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 onTap: () => Navigator.of(context).pop('play'),
               ),
               if (status == 'downloaded')
@@ -552,25 +562,42 @@ class _EpisodeSectionState extends State<EpisodeSection> {
                   leading: Icon(
                     Icons.delete_outline_rounded,
                     color: primaryText,
+                    size: 22,
                   ),
                   title: Text(
                     'Remove download',
-                    style: TextStyle(color: primaryText),
+                    style: TextStyle(
+                      color: primaryText,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   onTap: () => Navigator.of(context).pop('download'),
                 )
               else if (status == 'downloading')
                 ListTile(
-                  leading: Icon(Icons.close_rounded, color: primaryText),
+                  leading: Icon(
+                    Icons.close_rounded,
+                    color: primaryText,
+                    size: 22,
+                  ),
                   title: Text(
                     'Cancel download',
-                    style: TextStyle(color: primaryText),
+                    style: TextStyle(
+                      color: primaryText,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   onTap: () => Navigator.of(context).pop('download'),
                 )
               else
                 ListTile(
-                  leading: Icon(Icons.download_rounded, color: accent),
+                  leading: Icon(
+                    Icons.download_rounded,
+                    color: accent,
+                    size: 22,
+                  ),
                   title: Text('Download', style: TextStyle(color: primaryText)),
                   onTap: () => Navigator.of(context).pop('download'),
                 ),
@@ -597,6 +624,9 @@ class _EpisodeSectionState extends State<EpisodeSection> {
   ) {
     final List<Episode> eps = _rangeEpisodes;
     return GridView.builder(
+      key: ValueKey<String>(
+        'grid-$_rangeStart-$_audioFilter-$_descending-$_hideWatched',
+      ),
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -627,7 +657,9 @@ class _EpisodeSectionState extends State<EpisodeSection> {
           },
           onLongPress: () => _showEpisodeOptions(ep),
           borderRadius: BorderRadius.circular(8),
-          child: Container(
+          child: AnimatedContainer(
+            duration: AppMotion.enter,
+            curve: AppMotion.enterCurve,
             decoration: BoxDecoration(
               color: highlighted ? accent : card,
               borderRadius: BorderRadius.circular(8),
@@ -691,6 +723,7 @@ class _EpisodeSectionState extends State<EpisodeSection> {
   Widget _buildCards() {
     final List<Episode> eps = _visibleEpisodes;
     return Column(
+      key: ValueKey<String>('cards-$_descending-$_hideWatched'),
       children: eps
           .map(
             (Episode ep) => EpisodeCard(
@@ -730,7 +763,9 @@ class _ControlButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
-        child: Container(
+        child: AnimatedContainer(
+          duration: AppMotion.enter,
+          curve: AppMotion.enterCurve,
           width: 40,
           height: 40,
           decoration: BoxDecoration(
@@ -815,7 +850,7 @@ class _DropdownBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
       decoration: BoxDecoration(
         color: card,
         borderRadius: BorderRadius.circular(10),

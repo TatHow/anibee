@@ -50,10 +50,10 @@ class SourcesScreen extends StatelessWidget {
                     final ProviderSource source = sources[index];
                     return Container(
                       key: ValueKey<String>(source.name),
-                      margin: const EdgeInsets.only(bottom: 8),
+                      margin: const EdgeInsets.only(bottom: 10),
                       decoration: BoxDecoration(
                         color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(14),
                       ),
                       child: ListTile(
                         leading: Row(

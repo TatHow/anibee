@@ -15,6 +15,9 @@ class PlayerSettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color primaryText = isDark
+        ? AppTheme.textPrimaryDark
+        : AppTheme.textPrimaryLight;
     final Color secondaryText = isDark
         ? AppTheme.textSecondaryDark
         : AppTheme.textSecondaryLight;
@@ -130,22 +133,32 @@ class PlayerSettingsScreen extends StatelessWidget {
                       children: <Widget>[
                         for (int i = 0; i < kSubtitleColors.length; i++)
                           Padding(
-                            padding: const EdgeInsets.only(left: 6),
+                            padding: const EdgeInsets.only(left: 2),
                             child: InkWell(
                               onTap: () => store.setSubColorIndex(i),
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                width: 18,
-                                height: 18,
-                                decoration: BoxDecoration(
-                                  color: kSubtitleColors[i],
-                                  shape: BoxShape.circle,
-                                  border: i == store.subColorIndex
-                                      ? Border.all(
-                                          color: Colors.white,
-                                          width: 2,
-                                        )
-                                      : null,
+                              customBorder: const CircleBorder(),
+                              child: SizedBox(
+                                width: 28,
+                                height: 28,
+                                child: Center(
+                                  child: Container(
+                                    width: 20,
+                                    height: 20,
+                                    decoration: BoxDecoration(
+                                      color: kSubtitleColors[i],
+                                      shape: BoxShape.circle,
+                                      border: i == store.subColorIndex
+                                          ? Border.all(
+                                              color: primaryText,
+                                              width: 2,
+                                            )
+                                          : Border.all(
+                                              color: isDark
+                                                  ? AppTheme.trackDark
+                                                  : AppTheme.trackLight,
+                                            ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),

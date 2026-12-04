@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:reicon_flutter/reicon_flutter.dart';
 
 import '../models.dart';
@@ -9,6 +10,8 @@ import '../services/airing_service.dart';
 import '../services/anilist_service.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import '../widgets/motion.dart';
+import '../widgets/polish.dart';
 import '../widgets/poster.dart';
 import '../widgets/premium_picker.dart';
 import '../widgets/reicon_icon.dart';
@@ -63,7 +66,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   final PageController _pageController = PageController();
   Timer? _autoTimer;
-  int _page = 0;
+
+  /// Hero page — a notifier, not setState: a page change used to
+  /// rebuild the WHOLE Home (grid, rows, everything) just to move
+  /// the dots. Now only the dots row rebuilds.
+  final ValueNotifier<int> _page = ValueNotifier<int>(0);
+
+  /// Minute tick for airing countdowns — isolated the same way
+  /// (was a whole-Home setState every minute).
+  final ValueNotifier<int> _countdownTick = ValueNotifier<int>(0);
   String _genre = 'All';
   int _tab = 2; // TRENDING, like the reference.
 
@@ -94,15 +105,19 @@ class _HomeScreenState extends State<HomeScreen> {
     widget.store.addListener(_onStoreChanged);
     _countdownTimer = Timer.periodic(const Duration(minutes: 1), (Timer t) {
       if (!mounted || _airing.isEmpty) return;
-      setState(() {});
+      _countdownTick.value++;
     });
     _autoTimer = Timer.periodic(const Duration(seconds: 5), (Timer t) {
-      if (!mounted) return;
-      final int next = (_page + 1) % _heroItems.length;
+      if (!mounted || !_pageController.hasClients) return;
+      // Never fight the user's finger, and don't animate the
+      // carousel while another tab / a pushed route covers Home.
+      if (_pageController.position.isScrollingNotifier.value) return;
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      final int next = (_page.value + 1) % _heroItems.length;
       _pageController.animateToPage(
         next,
-        duration: const Duration(milliseconds: 450),
-        curve: Curves.easeOutCubic,
+        duration: AppMotion.carousel,
+        curve: AppMotion.enterCurve,
       );
     });
   }
@@ -112,6 +127,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _autoTimer?.cancel();
     _countdownTimer?.cancel();
     widget.store.removeListener(_onStoreChanged);
+    _page.dispose();
+    _countdownTick.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -240,26 +257,20 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _confirmClearWatchHistory() async {
-    final bool? confirmed = await showDialog<bool>(
+    final bool? confirmed = await showAppDialog<bool>(
       context: context,
       builder: (BuildContext context) {
+        // Theme dialog (0.2.39): was hardcoded dark + white text,
+        // which clashed in light mode.
         return AlertDialog(
-          backgroundColor: const Color(0xFF17171F),
-          title: const Text(
-            'Clear Continue Watching?',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
-          ),
+          title: const Text('Clear Continue Watching?'),
           content: const Text(
             'This removes all your saved watch progress from the Home row.',
-            style: TextStyle(color: Colors.white70),
           ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child: const Text(
-                'Cancel',
-                style: TextStyle(color: Colors.white70),
-              ),
+              child: const Text('Cancel'),
             ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(true),
@@ -410,6 +421,7 @@ class _HomeScreenState extends State<HomeScreen> {
           height: 40,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(400),
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: _genres.length,
             separatorBuilder: (_, _) => const SizedBox(width: 8),
@@ -419,7 +431,9 @@ class _HomeScreenState extends State<HomeScreen> {
               return InkWell(
                 onTap: () => setState(() => _genre = genre),
                 borderRadius: BorderRadius.circular(20),
-                child: Container(
+                child: AnimatedContainer(
+                  duration: AppMotion.enter,
+                  curve: AppMotion.enterCurve,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
                     vertical: 9,
@@ -446,9 +460,12 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         Expanded(
           child: ListView(
+            // Build a little further ahead so fast scrolls don't
+            // hit unbuilt poster rows mid-fling.
+            scrollCacheExtent: const ScrollCacheExtent.pixels(900),
             padding: const EdgeInsets.only(bottom: 110),
             children: <Widget>[
               // Hero carousel.
@@ -457,7 +474,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: PageView.builder(
                   controller: _pageController,
                   itemCount: _heroItems.length,
-                  onPageChanged: (int i) => setState(() => _page = i),
+                  onPageChanged: (int i) => _page.value = i,
                   itemBuilder: (BuildContext context, int index) {
                     final Anime anime = _heroItems[index];
                     return _HeroPage(
@@ -472,25 +489,32 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const SizedBox(height: 10),
-              // Carousel dots.
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  for (int i = 0; i < _heroItems.length; i++)
-                    Container(
-                      width: i == _page ? 16 : 6,
-                      height: 6,
-                      margin: const EdgeInsets.symmetric(horizontal: 3),
-                      decoration: BoxDecoration(
-                        color: i == _page
-                            ? accent
-                            : (isDark
-                                  ? const Color(0xFF3A3A48)
-                                  : const Color(0xFFD5D5DE)),
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                    ),
-                ],
+              // Carousel dots — only this row rebuilds on page change.
+              ValueListenableBuilder<int>(
+                valueListenable: _page,
+                builder: (BuildContext context, int page, Widget? _) {
+                  return Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      for (int i = 0; i < _heroItems.length; i++)
+                        AnimatedContainer(
+                          duration: AppMotion.enter,
+                          curve: AppMotion.enterCurve,
+                          width: i == page ? 16 : 6,
+                          height: 6,
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          decoration: BoxDecoration(
+                            color: i == page
+                                ? accent
+                                : (isDark
+                                      ? AppTheme.trackDark
+                                      : AppTheme.trackLight),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 24),
               // Continue Watching — driven by REAL persisted progress
@@ -553,6 +577,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         height: 158,
                         child: ListView.separated(
                           scrollDirection: Axis.horizontal,
+                          scrollCacheExtent: const ScrollCacheExtent.pixels(
+                            600,
+                          ),
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           itemCount: history.length,
                           separatorBuilder: (_, _) => const SizedBox(width: 12),
@@ -567,11 +594,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           },
                         ),
                       ),
+                      const SizedBox(height: 24),
                     ],
                   );
                 },
               ),
-              const SizedBox(height: 24),
               // NEWEST / POPULAR / TRENDING / TOP RATED tab bar.
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -587,7 +614,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: InkWell(
                             onTap: () => setState(() => _tab = i),
                             borderRadius: BorderRadius.circular(10),
-                            child: Container(
+                            child: AnimatedContainer(
+                              duration: AppMotion.enter,
+                              curve: AppMotion.enterCurve,
                               padding: const EdgeInsets.symmetric(vertical: 10),
                               decoration: BoxDecoration(
                                 color: i == _tab ? accent : Colors.transparent,
@@ -614,40 +643,42 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              // Poster grid with score badges.
-              if (gridItems.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 32),
-                  child: Center(
-                    child: Text(
-                      'No $_genre titles here yet',
-                      style: TextStyle(color: secondaryText, fontSize: 14),
-                    ),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 3,
-                          mainAxisSpacing: 10,
-                          crossAxisSpacing: 10,
-                          childAspectRatio: 0.66,
+              // Poster grid with score badges. FadeSwap: tab/genre
+              // switches fade+rise instead of snapping.
+              FadeSwap(
+                child: gridItems.isEmpty
+                    ? AppEmptyState(
+                        key: ValueKey<String>('empty-$_tab-$_genre'),
+                        compact: true,
+                        icon: Icons.movie_filter_outlined,
+                        title: 'No $_genre titles here yet',
+                        body:
+                            'Doosra genre try karo — yahan abhi kuch nahi hai.',
+                      )
+                    : Padding(
+                        key: ValueKey<String>('grid-$_tab-$_genre'),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: GridView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 3,
+                                mainAxisSpacing: 16,
+                                crossAxisSpacing: 12,
+                                childAspectRatio: 0.62,
+                              ),
+                          itemCount: gridItems.length,
+                          itemBuilder: (BuildContext context, int index) {
+                            final Anime anime = gridItems[index];
+                            return _GridCard(
+                              anime: anime,
+                              onTap: () => widget.onOpenAnime(anime),
+                            );
+                          },
                         ),
-                    itemCount: gridItems.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final Anime anime = gridItems[index];
-                      return _GridCard(
-                        anime: anime,
-                        onTap: () => widget.onOpenAnime(anime),
-                      );
-                    },
-                  ),
-                ),
+                      ),
+              ),
               // AIRING SOON (0.2.10): upcoming episodes for followed
               // titles, soonest first, with a live countdown. Same
               // header style as MOVIES; the bell asks the iOS
@@ -655,7 +686,7 @@ class _HomeScreenState extends State<HomeScreen> {
               // Hidden when there is nothing airing. Sits above
               // MOVIES, below the poster grid.
               if (_airing.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 28),
+                const SizedBox(height: 24),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
@@ -692,54 +723,63 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                SizedBox(
-                  height: 212,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    itemCount: _airing.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 12),
-                    itemBuilder: (BuildContext context, int index) {
-                      final AiringEntry entry = _airing[index];
-                      return SizedBox(
-                        width: 120,
-                        child: _AiringCard(
-                          entry: entry,
-                          // 0.2.13: the airing info travels WITH the
-                          // Anime into Detail — before, episodeCount
-                          // was AniList `episodes` (null while a
-                          // series airs → 0) and the next EP + air
-                          // date were dropped, so Detail showed the
-                          // generic "No episodes available yet" with
-                          // no upcoming episode and no synopsis.
-                          // Aired count = next episode - 1 (EP 9
-                          // airs next → 8 aired; EP 1 next → 0).
-                          onTap: () => widget.onOpenAnime(
-                            Anime(
-                              id: 'anilist-${entry.anilistId}',
-                              anilistId: entry.anilistId,
-                              title: entry.title,
-                              rating: 0,
-                              year: 0,
-                              episodeCount: entry.airedCount,
-                              genres: const <String>[],
-                              synopsis: '',
-                              gradient: const <Color>[
-                                Color(0xFF3B2A6B),
-                                Color(0xFF120E24),
-                              ],
-                              posterUrl: entry.posterUrl,
-                              nextEpisode: entry.episode,
-                              nextEpisodeIn:
-                                  formatAiringCountdown(entry.airingAt),
-                              nextEpisodeAt:
-                                  formatAiringDate(entry.airingAt),
+                // Only this row rebuilds on the minute countdown tick.
+                ValueListenableBuilder<int>(
+                  valueListenable: _countdownTick,
+                  builder: (BuildContext context, int tick, Widget? _) {
+                    return SizedBox(
+                      height: 212,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(400),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: _airing.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 12),
+                        itemBuilder: (BuildContext context, int index) {
+                          final AiringEntry entry = _airing[index];
+                          return SizedBox(
+                            width: 120,
+                            child: _AiringCard(
+                              entry: entry,
+                              // 0.2.13: the airing info travels WITH the
+                              // Anime into Detail — before, episodeCount
+                              // was AniList `episodes` (null while a
+                              // series airs → 0) and the next EP + air
+                              // date were dropped, so Detail showed the
+                              // generic "No episodes available yet" with
+                              // no upcoming episode and no synopsis.
+                              // Aired count = next episode - 1 (EP 9
+                              // airs next → 8 aired; EP 1 next → 0).
+                              onTap: () => widget.onOpenAnime(
+                                Anime(
+                                  id: 'anilist-${entry.anilistId}',
+                                  anilistId: entry.anilistId,
+                                  title: entry.title,
+                                  rating: 0,
+                                  year: 0,
+                                  episodeCount: entry.airedCount,
+                                  genres: const <String>[],
+                                  synopsis: '',
+                                  gradient: const <Color>[
+                                    Color(0xFF3B2A6B),
+                                    Color(0xFF120E24),
+                                  ],
+                                  posterUrl: entry.posterUrl,
+                                  nextEpisode: entry.episode,
+                                  nextEpisodeIn: formatAiringCountdown(
+                                    entry.airingAt,
+                                  ),
+                                  nextEpisodeAt: formatAiringDate(
+                                    entry.airingAt,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                          );
+                        },
+                      ),
+                    );
+                  },
                 ),
               ],
               // MOVIES (0.2.9): fixed last section on Home, below the
@@ -747,7 +787,7 @@ class _HomeScreenState extends State<HomeScreen> {
               // Horizontal poster row, same PosterCard style as the
               // grid; a tap opens the normal Detail screen and the
               // movie plays as a single episode.
-              const SizedBox(height: 28),
+              const SizedBox(height: 24),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Row(
@@ -920,6 +960,8 @@ class _HeroPage extends StatelessWidget {
                   Text(
                     meta,
                     textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Colors.white70,
                       fontSize: 12,
@@ -950,6 +992,8 @@ class _HeroPage extends StatelessWidget {
                     ),
                     child: Text(
                       genrePill,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 12,
@@ -976,7 +1020,7 @@ class _HeroPage extends StatelessWidget {
                           ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 18,
-                            vertical: 10,
+                            vertical: 12,
                           ),
                         ),
                       ),
@@ -1003,7 +1047,7 @@ class _HeroPage extends StatelessWidget {
                           ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 18,
-                            vertical: 10,
+                            vertical: 12,
                           ),
                         ),
                       ),
@@ -1067,107 +1111,109 @@ class _ContinueWatchingCard extends StatelessWidget {
     final Anime anime = entry.toAnime();
     final int posSeconds = entry.positionSeconds.round();
     final int durSeconds = entry.durationSeconds.round();
-    return GestureDetector(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: SizedBox(
-        width: 280,
-        height: 158,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              PosterArt(anime: anime, borderRadius: 0, showTitle: false),
-              Container(color: Colors.black.withValues(alpha: 0.28)),
-              // Position / total badge, top-right.
-              Positioned(
-                top: 8,
-                right: 8,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    '${_clock(posSeconds)} / ${_total(durSeconds)}',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+    return PressScale(
+      child: GestureDetector(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: SizedBox(
+          width: 280,
+          height: 158,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                PosterArt(anime: anime, borderRadius: 0, showTitle: false),
+                Container(color: Colors.black.withValues(alpha: 0.28)),
+                // Position / total badge, top-right.
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
                     ),
-                  ),
-                ),
-              ),
-              // Play button + title + resume, bottom-left.
-              Positioned(
-                left: 12,
-                right: 12,
-                bottom: 14,
-                child: Row(
-                  children: <Widget>[
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: accent,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${_clock(posSeconds)} / ${_total(durSeconds)}',
+                      style: const TextStyle(
                         color: Colors.white,
-                        size: 26,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            entry.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Episode ${entry.episode} · Resume · ${_left(entry.minutesLeft)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
+                  ),
+                ),
+                // Play button + title + resume, bottom-left.
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 14,
+                  child: Row(
+                    children: <Widget>[
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: accent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          color: AppTheme.onAccent(accent),
+                          size: 26,
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              entry.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Episode ${entry.episode} · Resume · ${_left(entry.minutesLeft)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              // Progress bar along the bottom edge.
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: LinearProgressIndicator(
-                  value: entry.progress.clamp(0, 1),
-                  backgroundColor: Colors.white24,
-                  valueColor: AlwaysStoppedAnimation<Color>(accent),
-                  minHeight: 3,
+                // Progress bar along the bottom edge.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: LinearProgressIndicator(
+                    value: entry.progress.clamp(0, 1),
+                    backgroundColor: Colors.white24,
+                    valueColor: AlwaysStoppedAnimation<Color>(accent),
+                    minHeight: 3,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1185,79 +1231,83 @@ class _GridCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final int score = (anime.rating * 10).round();
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  PosterArt(anime: anime, borderRadius: 0, showTitle: false),
-                  Positioned(
-                    top: 8,
-                    left: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.6),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          const Icon(
-                            Icons.star_rounded,
-                            color: Colors.white,
-                            size: 13,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            '$score%',
-                            style: const TextStyle(
+    return PressScale(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    PosterArt(anime: anime, borderRadius: 0, showTitle: false),
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(
+                              Icons.star_rounded,
                               color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
+                              size: 13,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 3),
+                            Text(
+                              '$score%',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            anime.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: isDark
-                  ? AppTheme.textPrimaryDark
-                  : AppTheme.textPrimaryLight,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+            const SizedBox(height: 8),
+            Text(
+              anime.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isDark
+                    ? AppTheme.textPrimaryDark
+                    : AppTheme.textPrimaryLight,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${anime.year} • ${anime.episodeCount} eps',
-            style: TextStyle(
-              color: isDark
-                  ? AppTheme.textSecondaryDark
-                  : AppTheme.textSecondaryLight,
-              fontSize: 11,
+            const SizedBox(height: 2),
+            Text(
+              '${anime.year} • ${anime.episodeCount} eps',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isDark
+                    ? AppTheme.textSecondaryDark
+                    : AppTheme.textSecondaryLight,
+                fontSize: 11,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1276,79 +1326,83 @@ class _MovieCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final int score = (anime.rating * 10).round();
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  PosterArt(anime: anime, borderRadius: 0, showTitle: false),
-                  Positioned(
-                    top: 8,
-                    left: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.6),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          const Icon(
-                            Icons.star_rounded,
-                            color: Colors.white,
-                            size: 13,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            '$score%',
-                            style: const TextStyle(
+    return PressScale(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    PosterArt(anime: anime, borderRadius: 0, showTitle: false),
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(
+                              Icons.star_rounded,
                               color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
+                              size: 13,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 3),
+                            Text(
+                              '$score%',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            anime.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: isDark
-                  ? AppTheme.textPrimaryDark
-                  : AppTheme.textPrimaryLight,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+            const SizedBox(height: 8),
+            Text(
+              anime.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isDark
+                    ? AppTheme.textPrimaryDark
+                    : AppTheme.textPrimaryLight,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${anime.year} • Movie',
-            style: TextStyle(
-              color: isDark
-                  ? AppTheme.textSecondaryDark
-                  : AppTheme.textSecondaryLight,
-              fontSize: 11,
+            const SizedBox(height: 2),
+            Text(
+              '${anime.year} • Movie',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isDark
+                    ? AppTheme.textSecondaryDark
+                    : AppTheme.textSecondaryLight,
+                fontSize: 11,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1379,40 +1433,48 @@ class _AiringCard extends StatelessWidget {
       gradient: const <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
       posterUrl: entry.posterUrl,
     );
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: PosterArt(anime: anime, borderRadius: 0, showTitle: false),
+    return PressScale(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: PosterArt(
+                  anime: anime,
+                  borderRadius: 0,
+                  showTitle: false,
+                ),
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            entry.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: isDark
-                  ? AppTheme.textPrimaryDark
-                  : AppTheme.textPrimaryLight,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+            const SizedBox(height: 8),
+            Text(
+              entry.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isDark
+                    ? AppTheme.textPrimaryDark
+                    : AppTheme.textPrimaryLight,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            'EP ${entry.episode} · ${formatAiringCountdown(entry.airingAt)}',
-            style: TextStyle(
-              color: accent,
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
+            const SizedBox(height: 2),
+            Text(
+              'EP ${entry.episode} · ${formatAiringCountdown(entry.airingAt)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: accent,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

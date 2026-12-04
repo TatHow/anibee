@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'widgets/motion.dart';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'models.dart';
@@ -11,6 +14,7 @@ import 'services/miruro_resolver.dart';
 import 'services/provider_config.dart';
 import 'services/update_service.dart';
 import 'settings_store.dart';
+import 'theme.dart';
 import 'widgets/top_notification.dart';
 import 'screens/collection_screen.dart';
 import 'screens/detail_screen.dart';
@@ -54,6 +58,60 @@ class _AppShellState extends State<AppShell> {
   /// or scrolling up (wide pill with labels).
   bool _navShrunk = false;
 
+  /// Last user scroll direction seen (0.2.39): UserScrollNotification
+  /// fires only on direction CHANGE and before pixels move, so a
+  /// continuous drag from the very top reports reverse at pixels≈0
+  /// and then goes silent. Remembering the direction lets
+  /// ScrollUpdateNotification evaluate the shrink the moment the
+  /// page actually moves past the threshold — shrink starts with
+  /// the scroll, no dead zone.
+  ScrollDirection _lastScrollDirection = ScrollDirection.idle;
+
+  /// Cached tab screen instances (0.2.39 jank): the root
+  /// ListenableBuilder in main.dart rebuilds the whole app on EVERY
+  /// store notify — including download-progress ticks every ~400 ms.
+  /// Reusing the identical widget instances for the five tabs lets
+  /// Flutter skip rebuilding their subtrees on those ticks (their
+  /// own internal ListenableBuilders still update what must move:
+  /// Continue Watching, Downloads cards, Settings rows). Theme /
+  /// accent changes still propagate via inherited dependencies.
+  late final List<Widget> _tabScreens = <Widget>[
+    HomeScreen(
+      store: widget.store,
+      anilist: widget.services.anilist,
+      airing: widget.services.airing,
+      airingNotifications: widget.services.airingNotifications,
+      onOpenAnime: _openAnime,
+      onWatchNow: (Anime anime) => _openAnime(anime, autoPlay: true),
+    ),
+    SearchScreen(
+      onOpenAnime: _openAnime,
+      anilist: widget.services.anilist,
+      store: widget.store,
+    ),
+    CollectionScreen(
+      store: widget.store,
+      services: widget.services,
+      onOpenAnime: _openAnime,
+      onBrowse: () => setState(() {
+        _tab = 1;
+        _navShrunk = false;
+      }),
+    ),
+    DownloadsScreen(
+      store: widget.store,
+      services: widget.services,
+      onPlayDownload: _playOffline,
+      embedded: true,
+    ),
+    SettingsScreen(
+      store: widget.store,
+      configService: widget.configService,
+      services: widget.services,
+      onPlayDownload: _playOffline,
+    ),
+  ];
+
   /// Drive [_navShrunk] from vertical scrolls in the tab pages.
   /// Horizontal rows never shrink the nav; pushed routes (Detail,
   /// player) are outside this listener's subtree, so their
@@ -63,14 +121,18 @@ class _AppShellState extends State<AppShell> {
     if (notification.metrics.axis != Axis.vertical) return false;
     bool next = _navShrunk;
     if (notification is UserScrollNotification) {
+      _lastScrollDirection = notification.direction;
       next = navShrunkForScroll(
         current: _navShrunk,
         direction: notification.direction,
         pixels: notification.metrics.pixels,
       );
-    } else if (notification is ScrollUpdateNotification &&
-        notification.metrics.pixels <= 40) {
-      next = false;
+    } else if (notification is ScrollUpdateNotification) {
+      next = navShrunkForScroll(
+        current: _navShrunk,
+        direction: _lastScrollDirection,
+        pixels: notification.metrics.pixels,
+      );
     }
     if (next != _navShrunk) {
       setState(() => _navShrunk = next);
@@ -99,7 +161,7 @@ class _AppShellState extends State<AppShell> {
         await (widget.checkForUpdate ?? UpdateService.checkForUpdate)();
     if (!mounted || update == null) return;
     if (widget.store.skippedUpdateVersion == update.tag) return;
-    final bool? download = await showDialog<bool>(
+    final bool? download = await showAppDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext context) {
@@ -261,59 +323,11 @@ class _AppShellState extends State<AppShell> {
           NotificationListener<ScrollNotification>(
             onNotification: _onScrollNotification,
             child: IndexedStack(
-            index: _tab,
-            children: <Widget>[
-              _TabFade(
-                active: _tab == 0,
-                child: HomeScreen(
-                  store: widget.store,
-                  anilist: widget.services.anilist,
-                  airing: widget.services.airing,
-                  airingNotifications: widget.services.airingNotifications,
-                  onOpenAnime: _openAnime,
-                  onWatchNow: (Anime anime) =>
-                      _openAnime(anime, autoPlay: true),
-                ),
-              ),
-              _TabFade(
-                active: _tab == 1,
-                child: SearchScreen(
-                  onOpenAnime: _openAnime,
-                  anilist: widget.services.anilist,
-                  store: widget.store,
-                ),
-              ),
-              _TabFade(
-                active: _tab == 2,
-                child: CollectionScreen(
-                  store: widget.store,
-                  services: widget.services,
-                  onOpenAnime: _openAnime,
-                  onBrowse: () => setState(() {
-                    _tab = 1;
-                    _navShrunk = false;
-                  }),
-                ),
-              ),
-              _TabFade(
-                active: _tab == 3,
-                child: DownloadsScreen(
-                  store: widget.store,
-                  services: widget.services,
-                  onPlayDownload: _playOffline,
-                  embedded: true,
-                ),
-              ),
-              _TabFade(
-                active: _tab == 4,
-                child: SettingsScreen(
-                  store: widget.store,
-                  configService: widget.configService,
-                  services: widget.services,
-                  onPlayDownload: _playOffline,
-                ),
-              ),
-            ],
+              index: _tab,
+              children: <Widget>[
+                for (int i = 0; i < _tabScreens.length; i++)
+                  _TabFade(active: _tab == i, child: _tabScreens[i]),
+              ],
             ),
           ),
           // 0.2.16: hide the nav pill entirely while the keyboard is
@@ -336,24 +350,29 @@ class _AppShellState extends State<AppShell> {
             // still talks directly to the Stack.
             AnimatedPositioned(
               duration: GlassNavBar.morphDuration,
-              curve: Curves.easeOutCubic,
+              curve: AppMotion.enterCurve,
               left: _navShrunk ? 72 : 28,
               right: _navShrunk ? 72 : 28,
               bottom: 22,
               // ListenableBuilder so the pill restyles the moment the
               // Navigation Style is tapped in Settings.
-              child: ListenableBuilder(
-                listenable: widget.store,
-                builder: (BuildContext context, Widget? _) => GlassNavBar(
-                  currentIndex: _tab,
-                  onTap: (int i) => setState(() {
-                    _tab = i;
-                    _navShrunk = false;
-                  }),
-                  accent: accent,
-                  isDark: isDark,
-                  navStyle: widget.store.navStyle,
-                  shrunk: _navShrunk,
+              // RepaintBoundary: the glass blur/shader repaints in
+              // isolation — scrolling content under it and the pill
+              // morph never repaint each other.
+              child: RepaintBoundary(
+                child: ListenableBuilder(
+                  listenable: widget.store,
+                  builder: (BuildContext context, Widget? _) => GlassNavBar(
+                    currentIndex: _tab,
+                    onTap: (int i) => setState(() {
+                      _tab = i;
+                      _navShrunk = false;
+                    }),
+                    accent: accent,
+                    isDark: isDark,
+                    navStyle: widget.store.navStyle,
+                    shrunk: _navShrunk,
+                  ),
                 ),
               ),
             ),
@@ -381,11 +400,12 @@ class _TabFadeState extends State<_TabFade>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 260),
+    duration: AppMotion.enter,
   );
   late final Animation<double> _fade = CurvedAnimation(
     parent: _controller,
-    curve: Curves.easeOutCubic,
+    curve: AppMotion.enterCurve,
+    reverseCurve: AppMotion.exitCurve,
   );
   late final Animation<Offset> _slide = Tween<Offset>(
     begin: const Offset(0, 0.015),

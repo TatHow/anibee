@@ -180,8 +180,10 @@ void main() {
         find.byWidgetPredicate(
           (Widget w) =>
               w is Image &&
-              w.image is NetworkImage &&
-              (w.image as NetworkImage).url == thumbUrl,
+              w.image is ResizeImage &&
+              (w.image as ResizeImage).imageProvider is NetworkImage &&
+              ((w.image as ResizeImage).imageProvider as NetworkImage).url ==
+                  thumbUrl,
         ),
         findsOneWidget,
       );
@@ -191,8 +193,10 @@ void main() {
         find.byWidgetPredicate(
           (Widget w) =>
               w is Image &&
-              w.image is NetworkImage &&
-              (w.image as NetworkImage).url == posterUrl,
+              w.image is ResizeImage &&
+              (w.image as ResizeImage).imageProvider is NetworkImage &&
+              ((w.image as ResizeImage).imageProvider as NetworkImage).url ==
+                  posterUrl,
         ),
         findsNWidgets(3),
       );

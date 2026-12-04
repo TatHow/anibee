@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../widgets/motion.dart';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -187,30 +189,44 @@ class SettingsScreen extends StatelessWidget {
                         children: <Widget>[
                           for (int i = 0; i < kAccentOptions.length; i++)
                             Padding(
-                              padding: const EdgeInsets.only(left: 8),
+                              padding: const EdgeInsets.only(left: 2),
                               child: InkWell(
                                 onTap: () => store.setAccentIndex(i),
-                                borderRadius: BorderRadius.circular(12),
-                                child: Container(
-                                  width: 22,
-                                  height: 22,
-                                  decoration: BoxDecoration(
-                                    color: kAccentOptions[i].color,
-                                    shape: BoxShape.circle,
-                                    border: i == store.accentIndex
-                                        ? Border.all(
-                                            color: Colors.white,
-                                            width: 2,
-                                          )
-                                        : null,
+                                customBorder: const CircleBorder(),
+                                child: SizedBox(
+                                  width: 30,
+                                  height: 30,
+                                  child: Center(
+                                    child: AnimatedContainer(
+                                      duration: AppMotion.enter,
+                                      curve: AppMotion.enterCurve,
+                                      width: 22,
+                                      height: 22,
+                                      decoration: BoxDecoration(
+                                        color: kAccentOptions[i].color,
+                                        shape: BoxShape.circle,
+                                        border: i == store.accentIndex
+                                            ? Border.all(
+                                                color: primaryText,
+                                                width: 2,
+                                              )
+                                            : Border.all(
+                                                color: isDark
+                                                    ? AppTheme.trackDark
+                                                    : AppTheme.trackLight,
+                                              ),
+                                      ),
+                                      child: i == store.accentIndex
+                                          ? Icon(
+                                              Icons.check_rounded,
+                                              size: 14,
+                                              color: AppTheme.onAccent(
+                                                kAccentOptions[i].color,
+                                              ),
+                                            )
+                                          : null,
+                                    ),
                                   ),
-                                  child: i == store.accentIndex
-                                      ? const Icon(
-                                          Icons.check_rounded,
-                                          size: 14,
-                                          color: Colors.white,
-                                        )
-                                      : null,
                                 ),
                               ),
                             ),
@@ -472,6 +488,8 @@ class SettingsScreen extends StatelessWidget {
                         return Text(
                           'Provider config v${configService.version} '
                           '• ${configService.source.name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: isDark
                                 ? AppTheme.textSecondaryDark
@@ -749,7 +767,7 @@ class SettingsScreen extends StatelessWidget {
   }
 
   Future<void> _logoutAccount(BuildContext context, String name) async {
-    final bool? confirm = await showDialog<bool>(
+    final bool? confirm = await showAppDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: Text('Log out of $name?'),
@@ -900,8 +918,9 @@ class SettingsScreen extends StatelessWidget {
     );
     final String? path = picked?.path;
     if (path == null) return;
-    final Map<String, dynamic>? data =
-        BackupService.parseBackupText(await File(path).readAsString());
+    final Map<String, dynamic>? data = BackupService.parseBackupText(
+      await File(path).readAsString(),
+    );
     if (data == null) {
       if (!context.mounted) return;
       _notify(context, 'Ye backup file padhi nahi gayi.');
@@ -927,7 +946,7 @@ class SettingsScreen extends StatelessWidget {
     final TextEditingController controller = TextEditingController(
       text: currentKey ?? '',
     );
-    final String? result = await showDialog<String>(
+    final String? result = await showAppDialog<String>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: Text('$name API key'),
@@ -1001,14 +1020,16 @@ class _NavStylePill extends StatelessWidget {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: AppMotion.enter,
+        curve: AppMotion.enterCurve,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: selected
               ? accent
-              : (isDark ? const Color(0xFF2A2A38) : const Color(0xFFE8E8EF)),
-          borderRadius: BorderRadius.circular(8),
+              : (isDark ? AppTheme.trackDark : const Color(0xFFE8E8EF)),
+          borderRadius: BorderRadius.circular(10),
           border: selected
               ? null
               : Border.all(color: Colors.white.withValues(alpha: 0.14)),
@@ -1017,7 +1038,7 @@ class _NavStylePill extends StatelessWidget {
           label,
           style: TextStyle(
             color: selected
-                ? Colors.white
+                ? AppTheme.onAccent(accent)
                 : (isDark
                       ? AppTheme.textSecondaryDark
                       : AppTheme.textSecondaryLight),
@@ -1071,6 +1092,8 @@ class _AccountTile extends StatelessWidget {
               children: <Widget>[
                 Text(
                   name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: isDark
                         ? AppTheme.textPrimaryDark
@@ -1079,8 +1102,11 @@ class _AccountTile extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                const SizedBox(height: 2),
                 Text(
                   status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: isDark
                         ? AppTheme.textSecondaryDark
@@ -1198,16 +1224,18 @@ class _SettingsAboutSectionState extends State<SettingsAboutSection> {
       _versionLabel = widget.versionLabel!;
       return;
     }
-    PackageInfo.fromPlatform().then((PackageInfo info) {
-      if (mounted) {
-        setState(() {
-          _versionLabel = info.version;
+    PackageInfo.fromPlatform()
+        .then((PackageInfo info) {
+          if (mounted) {
+            setState(() {
+              _versionLabel = info.version;
+            });
+          }
+        })
+        .catchError((Object _) {
+          // No version available (e.g. platform channel missing) —
+          // the Version row simply shows no trailing number.
         });
-      }
-    }).catchError((Object _) {
-      // No version available (e.g. platform channel missing) —
-      // the Version row simply shows no trailing number.
-    });
   }
 
   Future<void> _openGitHub() async {

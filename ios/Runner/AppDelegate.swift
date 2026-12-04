@@ -1,8 +1,14 @@
+import Engine
 import Flutter
 import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  // Retained for the app's lifetime; the handler below is the only native
+  // surface of the Go torrent engine. Dart talks HTTP to 127.0.0.1:<port>
+  // after "start" returns the port.
+  private var torrentEngineChannel: FlutterMethodChannel?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -12,5 +18,64 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+
+    let channel = FlutterMethodChannel(
+      name: "anibee/torrent_engine",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    torrentEngineChannel = channel
+    channel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "start":
+        let args = call.arguments as? [String: Any]
+        guard let dataDir = args?["dataDir"] as? String, !dataDir.isEmpty else {
+          result(
+            FlutterError(
+              code: "invalid_args",
+              message: "start requires a non-empty dataDir string",
+              details: nil
+            ))
+          return
+        }
+        // EngineStart may block briefly while the Go engine and its
+        // loopback HTTP server come up; keep it off the main thread.
+        // gomobile emits plain C functions, so the Go error comes back
+        // through a trailing NSErrorPointer, not Swift throws.
+        DispatchQueue.global(qos: .userInitiated).async {
+          var error: NSError?
+          let port = EngineStart(dataDir, &error)
+          DispatchQueue.main.async {
+            if let error = error {
+              result(
+                FlutterError(
+                  code: "engine_start_failed",
+                  message: error.localizedDescription,
+                  details: nil
+                ))
+            } else if port <= 0 {
+              result(
+                FlutterError(
+                  code: "engine_start_failed",
+                  message: "EngineStart returned invalid port \(port)",
+                  details: nil
+                ))
+            } else {
+              result(NSNumber(value: port))
+            }
+          }
+        }
+      case "stop":
+        DispatchQueue.global(qos: .userInitiated).async {
+          EngineStop()
+          DispatchQueue.main.async {
+            result(nil)
+          }
+        }
+      case "version":
+        result(EngineVersion())
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
   }
 }

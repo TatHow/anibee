@@ -153,7 +153,9 @@ void main() {
     await pumpPlayer(tester);
     // Controls start visible; hide them through the test seam.
     playerState(tester).hideControlsForTest();
+    // Controls fade out over 200ms (0.2.39) before unmounting.
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(playerState(tester).controlsVisibleForTest, isFalse);
     expect(find.text(anime.title), findsNothing);
 
@@ -166,9 +168,12 @@ void main() {
     await settleRealTime(tester);
     await tester.pump(const Duration(milliseconds: 200));
 
-    // The -10s flash proves the seek ran…
+    // The seek flash proves the seek ran — icon only, NO "-10 s"
+    // text under it (0.2.39, user order).
     expect(playerState(tester).seekFlashVisibleForTest, isTrue);
-    expect(find.text('-10 s'), findsOneWidget);
+    expect(find.byIcon(Icons.replay_10_rounded), findsOneWidget);
+    expect(find.text('-10 s'), findsNothing);
+    expect(find.text('+10 s'), findsNothing);
     // …and the overlay stayed hidden.
     expect(playerState(tester).controlsVisibleForTest, isFalse);
     expect(find.text(anime.title), findsNothing);
@@ -179,7 +184,9 @@ void main() {
   ) async {
     await pumpPlayer(tester);
     playerState(tester).hideControlsForTest();
+    // Controls fade out over 200ms (0.2.39) before unmounting.
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text(anime.title), findsNothing);
 
     // Double-tap in the center (100ms gap — see the left-tap test).
@@ -206,7 +213,9 @@ void main() {
     await tester.tapAt(emptySpot);
     // A lone tap fires onTap only after the double-tap window.
     await tester.pump(const Duration(milliseconds: 400));
+    // + fade-out (200ms) before the overlay unmounts.
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(playerState(tester).controlsVisibleForTest, isFalse);
     expect(find.text(anime.title), findsNothing);
 
@@ -281,18 +290,15 @@ void main() {
     // LinearGradient with a circle shape. (A blanket "no gradient
     // anywhere" check false-positives on the video area's own
     // gradient backdrop, which is a rounded rect, not a circle.)
-    final Iterable<Container> glossyCircles =
-        tester.widgetList<Container>(
-          find.byWidgetPredicate(
-            (Widget w) =>
-                w is Container &&
-                w.decoration is BoxDecoration &&
-                (w.decoration! as BoxDecoration).shape ==
-                    BoxShape.circle &&
-                (w.decoration! as BoxDecoration).gradient
-                    is LinearGradient,
-          ),
-        );
+    final Iterable<Container> glossyCircles = tester.widgetList<Container>(
+      find.byWidgetPredicate(
+        (Widget w) =>
+            w is Container &&
+            w.decoration is BoxDecoration &&
+            (w.decoration! as BoxDecoration).shape == BoxShape.circle &&
+            (w.decoration! as BoxDecoration).gradient is LinearGradient,
+      ),
+    );
     expect(glossyCircles, isEmpty);
     // The buttons themselves are still there (0.2.5 bottom row:
     // 32px hit areas, Next center at 776 — see the far-right test).

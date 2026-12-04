@@ -1,25 +1,47 @@
 import 'dart:async';
 
+import 'motion.dart';
+import 'polish.dart';
+
 import 'package:flutter/material.dart';
 
 import '../models.dart';
+import '../services/anilist_service.dart' show SeasonInfo;
 import '../services/torrent_matching.dart';
 import '../services/torrent_search.dart';
 import '../services/torrent_service.dart';
 import '../theme.dart';
+import 'premium_picker.dart';
 
 /// "Torrent Stream" tab content on the Detail screen (0.2.36 as a
 /// section below episodes; 0.2.37 moved into its own tab) —
 /// separate from the server picker / Sources list. P2P only, no
 /// debrid.
 ///
-/// Flow (0.2.38, user request): series shows episode boxes
-/// (EP 1, EP 2, … — same 5-column grid style as the Online tab);
-/// tapping a box opens a bottom-sheet popup listing that
-/// episode's torrent links with seeders; choosing one closes the
-/// popup and starts streaming (connecting dialog in Detail).
-/// Movies have no boxes — one torrent entry button opens the
-/// same popup with the movie's torrents.
+/// Flow (0.2.38, user request): series shows episode boxes in the
+/// same 5-column grid style as the Online tab; tapping a box
+/// opens a bottom-sheet popup listing that episode's torrent
+/// links with seeders; choosing one closes the popup and starts
+/// streaming (connecting dialog in Detail). Movies have no
+/// boxes — one torrent entry button opens the same popup with
+/// the movie's torrents.
+///
+/// Layout (0.2.39, user screenshots: "jesa online stream pe hein
+/// wesa hi banao"): the series tab mirrors the Online Streaming
+/// tab exactly — SEASON pills (same styles as Detail's Online
+/// selector, only when there is more than one season), EPISODES
+/// header + count, and for long anime (> 24 episodes, the same
+/// threshold that makes Online default to its number grid) the
+/// grid-controls row: range box (001-047, tap opens the range
+/// picker sheet when there are multiple ranges) + "Find number"
+/// field. The one Online control with no torrent equivalent is
+/// the Sub/Dub dropdown — torrents have no sub/dub filter — so
+/// the row is range box + Find only. Short anime gets no
+/// controls row (Online shows cards there; the torrent flow
+/// keeps plain-number grid cells as the popup tap target, never
+/// cards). Grid cells are plain numbers ("1", "2", …) exactly
+/// like Online's grid; the popup title keeps 'EP n · Torrent
+/// links'.
 ///
 /// - Every row shows: source + title + quality badge + seeder count
 ///   + size, Play + Download buttons. 2160p ("4K") sorts first.
@@ -37,6 +59,9 @@ class TorrentSection extends StatefulWidget {
     required this.torrents,
     required this.onPlayTorrent,
     this.onDownloadTorrent,
+    this.seasons = const <SeasonInfo>[],
+    this.selectingSeason = false,
+    this.onSelectSeason,
   });
 
   final Anime anime;
@@ -55,6 +80,20 @@ class TorrentSection extends StatefulWidget {
   final Future<void> Function(TorrentResult result, int? episode)?
   onDownloadTorrent;
 
+  /// Season chain from Detail (0.2.39): rendered as the same
+  /// SEASON pills the Online tab shows, only when there is more
+  /// than one season. Detail owns the switch — it swaps [anime]
+  /// to that season's entry (seasonNumber set), so the popup
+  /// searches that season + episode. Movies never show pills.
+  final List<SeasonInfo> seasons;
+
+  /// True while Detail is loading the tapped season (spinner
+  /// beside the SEASON label, same as Online).
+  final bool selectingSeason;
+
+  /// Tap a season pill (Detail's `_selectSeason`).
+  final Future<void> Function(SeasonInfo season)? onSelectSeason;
+
   @override
   State<TorrentSection> createState() => _TorrentSectionState();
 }
@@ -65,7 +104,18 @@ class _TorrentSectionState extends State<TorrentSection> {
 
   /// Episode boxes per range page (same 100 as the Online grid).
   static const int kRangeSize = 100;
+
+  /// Episode count above which Online defaults to its number
+  /// grid + grid controls (EpisodeSection.kGridThreshold) — the
+  /// same line decides whether the range box + Find row shows
+  /// here.
+  static const int kGridThreshold = 24;
+
   late int _rangeStart;
+  final TextEditingController _findController = TextEditingController();
+
+  int get _total => widget.anime.episodeCount;
+  bool get _isLong => _total > kGridThreshold;
 
   @override
   void initState() {
@@ -78,12 +128,26 @@ class _TorrentSectionState extends State<TorrentSection> {
   void didUpdateWidget(TorrentSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     // New title, or same title switched season (Detail season
-    // picker) — the episode boxes follow the season.
+    // picker) — the episode boxes follow the season. (Detail also
+    // keys this section by anime id, and a season entry's id is
+    // 'anilist-<id>', so a season switch normally recreates this
+    // state outright; this guard covers a same-id season swap.)
     if (oldWidget.anime.id != widget.anime.id ||
         oldWidget.anime.seasonNumber != widget.anime.seasonNumber) {
       _episode = widget.initialEpisode;
       _rangeStart = ((_episode - 1) ~/ kRangeSize) * kRangeSize + 1;
+      _findController.clear();
+    } else if (_rangeStart > _total) {
+      // Episode count shrank under the current range (metadata
+      // heal) — fall back to the first range, like Online.
+      _rangeStart = 1;
     }
+  }
+
+  @override
+  void dispose() {
+    _findController.dispose();
+    super.dispose();
   }
 
   List<String> get _titles {
@@ -95,6 +159,52 @@ class _TorrentSectionState extends State<TorrentSection> {
     return titles;
   }
 
+  List<int> get _rangeStarts {
+    final List<int> starts = <int>[];
+    for (int s = 1; s <= _total; s += kRangeSize) {
+      starts.add(s);
+    }
+    return starts;
+  }
+
+  String _rangeLabel(int start) {
+    // Same zero guard as Online: `(start + 99).clamp(1, 0)` would
+    // throw for an unreleased season.
+    if (_total == 0) return '000-000';
+    final int end = (start + kRangeSize - 1).clamp(1, _total);
+    return '${start.toString().padLeft(3, '0')}'
+        '-${end.toString().padLeft(3, '0')}';
+  }
+
+  /// "Find number" submit — same semantics as Online's
+  /// `_findEpisode`: invalid input (not a number, < 1, past the
+  /// end) is a no-op; a valid number jumps the range to it and
+  /// selects it. It does NOT open the popup (Online's find only
+  /// highlights; tapping the box opens the torrent links).
+  void _findEpisode(String raw) {
+    final int? n = int.tryParse(raw.trim());
+    if (n == null || n < 1 || n > _total) return;
+    setState(() {
+      _rangeStart = ((n - 1) ~/ kRangeSize) * kRangeSize + 1;
+      _episode = n;
+    });
+  }
+
+  /// Range picker as a premium bottom sheet — the same sheet
+  /// Online's range box opens, never an overlay dropdown.
+  Future<void> _showRangeSheet() async {
+    final int? picked = await showPremiumPicker<int>(
+      context: context,
+      title: 'Episode range',
+      selected: _rangeStart,
+      options: <PremiumPickerOption<int>>[
+        for (final int s in _rangeStarts)
+          PremiumPickerOption<int>(value: s, label: _rangeLabel(s)),
+      ],
+    );
+    if (picked != null && mounted) setState(() => _rangeStart = picked);
+  }
+
   /// Tap an episode box (or the movie entry): select it and open
   /// the torrent-links popup for it.
   Future<void> _openSheet(int? episode) async {
@@ -102,6 +212,7 @@ class _TorrentSectionState extends State<TorrentSection> {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: AppMotion.sheetStyle,
       isScrollControlled: true,
       backgroundColor: isDark ? AppTheme.cardDark : AppTheme.cardLight,
       shape: const RoundedRectangleBorder(
@@ -130,39 +241,156 @@ class _TorrentSectionState extends State<TorrentSection> {
         ? AppTheme.textSecondaryDark
         : AppTheme.textSecondaryLight;
     final Color card = isDark ? AppTheme.cardDark : AppTheme.cardLight;
+    final bool showSeasons = !_isMovie && widget.seasons.length > 1;
 
+    // Active session: progress + pause/resume + remove, so a
+    // download started from the popup stays visible here. It sits
+    // above the mirrored Online layout; with no session running
+    // the tab starts exactly where Online's season/episodes do.
+    return ValueListenableBuilder<TorrentSession?>(
+      valueListenable: widget.torrents.activeSession,
+      builder: (BuildContext context, TorrentSession? session, Widget? _) {
+        final double topPad = session == null ? 24 : 16;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (session != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                child: _ActiveSessionCard(
+                  session: session,
+                  cardColor: card,
+                  primaryText: primaryText,
+                  secondaryText: secondaryText,
+                  accent: accent,
+                  onPause: () => widget.torrents.pauseSession(),
+                  onResume: () => widget.torrents.resumeSession(),
+                  onRemove: () =>
+                      widget.torrents.stopSession(deleteFiles: true),
+                ),
+              ),
+            if (_isMovie)
+              Padding(
+                padding: EdgeInsets.fromLTRB(16, topPad, 16, 0),
+                child: _movieEntry(card, primaryText, secondaryText, accent),
+              )
+            else ...<Widget>[
+              if (showSeasons)
+                _seasonPills(
+                  topPad: topPad,
+                  card: card,
+                  primaryText: primaryText,
+                  secondaryText: secondaryText,
+                  accent: accent,
+                ),
+              if (_total > 0)
+                _episodeBoxes(
+                  // With season pills above, the EPISODES header
+                  // keeps Online's own 24 top padding (season
+                  // block, then EpisodeSection header); without
+                  // them it is the tab's first block.
+                  headerTopPad: showSeasons ? 24 : topPad,
+                  isDark: isDark,
+                  card: card,
+                  primaryText: primaryText,
+                  secondaryText: secondaryText,
+                  accent: accent,
+                ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  /// SEASON pills (0.2.39): exact copy of Detail's Online-tab
+  /// selector styles — 'SEASON' label, selecting spinner, pills
+  /// padding h14/v9 radius 10, selected accent + onAccent text,
+  /// 13pt w800. Only rendered when seasons.length > 1 (same rule
+  /// as Online).
+  Widget _seasonPills({
+    required double topPad,
+    required Color card,
+    required Color primaryText,
+    required Color secondaryText,
+    required Color accent,
+  }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+      padding: EdgeInsets.fromLTRB(16, topPad, 16, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          // Active session: progress + pause/resume + remove, so a
-          // download started from the popup stays visible here.
-          ValueListenableBuilder<TorrentSession?>(
-            valueListenable: widget.torrents.activeSession,
-            builder:
-                (BuildContext context, TorrentSession? session, Widget? _) {
-                  if (session == null) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: _ActiveSessionCard(
-                      session: session,
-                      cardColor: card,
-                      primaryText: primaryText,
-                      secondaryText: secondaryText,
-                      accent: accent,
-                      onPause: () => widget.torrents.pauseSession(),
-                      onResume: () => widget.torrents.resumeSession(),
-                      onRemove: () =>
-                          widget.torrents.stopSession(deleteFiles: true),
-                    ),
-                  );
-                },
+          Row(
+            children: <Widget>[
+              Text(
+                'SEASON',
+                style: TextStyle(
+                  color: secondaryText,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              if (widget.selectingSeason) ...<Widget>[
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: accent,
+                  ),
+                ),
+              ],
+            ],
           ),
-          if (_isMovie)
-            _movieEntry(card, primaryText, secondaryText, accent)
-          else if (widget.anime.episodeCount > 0)
-            _episodeBoxes(card, primaryText, secondaryText, accent),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                for (int i = 0; i < widget.seasons.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: InkWell(
+                      onTap: () {
+                        final Future<void> Function(SeasonInfo)? select =
+                            widget.onSelectSeason;
+                        if (select != null) {
+                          unawaited(select(widget.seasons[i]));
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: AnimatedContainer(
+                        duration: AppMotion.enter,
+                        curve: AppMotion.enterCurve,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: widget.seasons[i].id == widget.anime.anilistId
+                              ? accent
+                              : card,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          'Season ${i + 1}',
+                          style: TextStyle(
+                            color:
+                                widget.seasons[i].id == widget.anime.anilistId
+                                ? AppTheme.onAccent(accent)
+                                : primaryText,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -190,12 +418,12 @@ class _TorrentSectionState extends State<TorrentSection> {
         const SizedBox(height: 10),
         InkWell(
           onTap: () => unawaited(_openSheet(null)),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
               color: card,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
             ),
             child: Row(
               children: <Widget>[
@@ -207,21 +435,33 @@ class _TorrentSectionState extends State<TorrentSection> {
                     children: <Widget>[
                       Text(
                         'Find torrent links',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: primaryText,
-                          fontSize: 15,
+                          fontSize: 14,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         'Seeders ke saath links dikhenge — choose karke play karo',
-                        style: TextStyle(color: secondaryText, fontSize: 12),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: secondaryText,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                Icon(Icons.chevron_right_rounded, color: secondaryText),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: secondaryText,
+                  size: 20,
+                ),
               ],
             ),
           ),
@@ -230,91 +470,131 @@ class _TorrentSectionState extends State<TorrentSection> {
     );
   }
 
-  /// Episode boxes (0.2.38): 5-column grid, same cell style as the
-  /// Online tab's number grid; the selected episode is filled
-  /// accent. Long series page by 100 with range chips, like Online.
-  /// Tapping a box opens the torrent-links popup for that episode.
-  Widget _episodeBoxes(
-    Color card,
-    Color primaryText,
-    Color secondaryText,
-    Color accent,
-  ) {
-    final int total = widget.anime.episodeCount;
+  /// Grid-controls row (0.2.39): Online's row minus the Sub/Dub
+  /// dropdown (torrents have no sub/dub filter) — range box +
+  /// "Find number" field, same styles/decoration as Online's
+  /// `_buildGridControls`. Long anime only (> 24 episodes).
+  Widget _gridControls({
+    required bool isDark,
+    required Color card,
+    required Color primaryText,
+    required Color secondaryText,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+      child: Row(
+        children: <Widget>[
+          _RangeBox(
+            card: card,
+            label: _rangeLabel(_rangeStart),
+            hasMultiple: _rangeStarts.length > 1,
+            primaryText: primaryText,
+            secondaryText: secondaryText,
+            onTap: _rangeStarts.length > 1 ? _showRangeSheet : null,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: _findController,
+              keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.search,
+              onSubmitted: _findEpisode,
+              style: TextStyle(color: primaryText, fontSize: 13),
+              decoration: InputDecoration(
+                hintText: 'Find number',
+                hintStyle: TextStyle(color: secondaryText, fontSize: 13),
+                filled: true,
+                fillColor: card,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(
+                    color: isDark ? AppTheme.trackDark : AppTheme.trackLight,
+                  ),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(
+                    color: isDark ? AppTheme.trackDark : AppTheme.trackLight,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Episode boxes: EPISODES header + count (Online's header
+  /// padding/styles), grid-controls row for long anime, then the
+  /// 5-column plain-number grid — same cell style as Online's
+  /// `_buildGrid`; the selected episode is filled accent with
+  /// onAccent text. Tapping a box opens the torrent-links popup
+  /// for that episode.
+  Widget _episodeBoxes({
+    required double headerTopPad,
+    required bool isDark,
+    required Color card,
+    required Color primaryText,
+    required Color secondaryText,
+    required Color accent,
+  }) {
+    final int total = _total;
     final int end = (_rangeStart + kRangeSize - 1).clamp(1, total);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            Text(
-              'EPISODES',
-              style: TextStyle(
-                color: secondaryText,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.5,
+        Padding(
+          padding: EdgeInsets.fromLTRB(16, headerTopPad, 16, 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Text(
+                'EPISODES',
+                style: TextStyle(
+                  color: secondaryText,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                ),
               ),
-            ),
-            Text(
-              '$total Episodes',
-              style: TextStyle(
-                color: accent,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
+              Text(
+                '$total Episodes',
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'Episode pe tap karo — torrent links popup mein dikhenge',
-          style: TextStyle(color: secondaryText, fontSize: 12),
-        ),
-        if (total > kRangeSize) ...<Widget>[
-          const SizedBox(height: 10),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: <Widget>[
-                for (int s = 1; s <= total; s += kRangeSize)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: InkWell(
-                      onTap: () => setState(() => _rangeStart = s),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: s == _rangeStart ? accent : card,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          '${s.toString().padLeft(3, '0')}-'
-                          '${(s + kRangeSize - 1).clamp(1, total).toString().padLeft(3, '0')}',
-                          style: TextStyle(
-                            color: s == _rangeStart
-                                ? AppTheme.onAccent(accent)
-                                : primaryText,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            ],
           ),
+        ),
+        if (_isLong) ...<Widget>[
+          _gridControls(
+            isDark: isDark,
+            card: card,
+            primaryText: primaryText,
+            secondaryText: secondaryText,
+          ),
+          // Online's sort/eye/grid-toggle row sits between its
+          // controls and grid; those toggles have no torrent
+          // equivalent, so only a small gap remains here.
+          const SizedBox(height: 6),
         ],
-        const SizedBox(height: 10),
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 5,
             mainAxisSpacing: 8,
@@ -328,14 +608,16 @@ class _TorrentSectionState extends State<TorrentSection> {
             return InkWell(
               onTap: () => unawaited(_openSheet(ep)),
               borderRadius: BorderRadius.circular(8),
-              child: Container(
+              child: AnimatedContainer(
+                duration: AppMotion.enter,
+                curve: AppMotion.enterCurve,
                 decoration: BoxDecoration(
                   color: selected ? accent : card,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Center(
                   child: Text(
-                    'EP $ep',
+                    '$ep',
                     style: TextStyle(
                       color: selected ? AppTheme.onAccent(accent) : primaryText,
                       fontSize: 14,
@@ -348,6 +630,57 @@ class _TorrentSectionState extends State<TorrentSection> {
           },
         ),
       ],
+    );
+  }
+}
+
+/// Range selector box: shows the current episode range (001-047).
+/// Exact copy of Online's `_RangeBox` (episode_list.dart) —
+/// tapping opens the range picker sheet; a single range renders
+/// as a static label: no chevron, not tappable.
+class _RangeBox extends StatelessWidget {
+  const _RangeBox({
+    required this.card,
+    required this.label,
+    required this.hasMultiple,
+    required this.primaryText,
+    required this.secondaryText,
+    required this.onTap,
+  });
+
+  final Color card;
+  final String label;
+  final bool hasMultiple;
+  final Color primaryText;
+  final Color secondaryText;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+        decoration: BoxDecoration(
+          color: card,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(label, style: TextStyle(color: primaryText, fontSize: 13)),
+            if (hasMultiple) ...<Widget>[
+              const SizedBox(width: 2),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                color: secondaryText,
+                size: 18,
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -471,36 +804,38 @@ class _TorrentSheetState extends State<_TorrentSheet> {
           maxHeight: MediaQuery.of(context).size.height * 0.8,
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: secondaryText.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
+              const SheetHandle(),
               const SizedBox(height: 14),
               Row(
                 children: <Widget>[
                   Expanded(
                     child: Text(
                       title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: primaryText,
-                        fontSize: 16,
+                        fontSize: 18,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
                   IconButton(
-                    icon: Icon(Icons.close_rounded, color: secondaryText),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: secondaryText,
+                      size: 22,
+                    ),
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
+                    padding: EdgeInsets.zero,
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
                   ),
@@ -528,6 +863,8 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                                     ? 'Searching Nyaa + AnimeTosho…'
                                     : 'EP ${widget.episode} ke torrents '
                                           'dhoondh rahe hain…',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: secondaryText,
                                   fontSize: 13,
@@ -544,50 +881,16 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                         onRetry: _search,
                         onClose: () => Navigator.of(context).pop(),
                       )
-                    : ListView(
+                    // Lazy builder: 'Show all' can mean dozens of
+                    // rows — build only the visible ones.
+                    : ListView.builder(
                         shrinkWrap: true,
-                        children: <Widget>[
-                          ..._visibleResults.map(
-                            (TorrentResult r) => Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: _TorrentRow(
-                                result: r,
-                                partial: _partials[r.infoHash],
-                                isActive:
-                                    widget
-                                        .torrents
-                                        .activeSession
-                                        .value
-                                        ?.result
-                                        .infoHash ==
-                                    r.infoHash,
-                                isDownloading:
-                                    widget
-                                            .torrents
-                                            .activeSession
-                                            .value
-                                            ?.result
-                                            .infoHash ==
-                                        r.infoHash &&
-                                    (widget
-                                            .torrents
-                                            .activeSession
-                                            .value
-                                            ?.isDownload ??
-                                        false),
-                                cardColor: rowCard,
-                                primaryText: primaryText,
-                                secondaryText: secondaryText,
-                                accent: accent,
-                                onTap: () => _choose(r, download: false),
-                                onDownload: widget.onDownloadTorrent == null
-                                    ? null
-                                    : () => _choose(r, download: true),
-                              ),
-                            ),
-                          ),
-                          if (_results.length > 8)
-                            Center(
+                        itemCount:
+                            _visibleResults.length +
+                            (_results.length > 8 ? 1 : 0),
+                        itemBuilder: (BuildContext context, int index) {
+                          if (index == _visibleResults.length) {
+                            return Center(
                               child: TextButton(
                                 onPressed: () =>
                                     setState(() => _showAll = !_showAll),
@@ -597,8 +900,47 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                                       : 'Show all ${_results.length} torrents',
                                 ),
                               ),
+                            );
+                          }
+                          final TorrentResult r = _visibleResults[index];
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: _TorrentRow(
+                              result: r,
+                              partial: _partials[r.infoHash],
+                              isActive:
+                                  widget
+                                      .torrents
+                                      .activeSession
+                                      .value
+                                      ?.result
+                                      .infoHash ==
+                                  r.infoHash,
+                              isDownloading:
+                                  widget
+                                          .torrents
+                                          .activeSession
+                                          .value
+                                          ?.result
+                                          .infoHash ==
+                                      r.infoHash &&
+                                  (widget
+                                          .torrents
+                                          .activeSession
+                                          .value
+                                          ?.isDownload ??
+                                      false),
+                              cardColor: rowCard,
+                              primaryText: primaryText,
+                              secondaryText: secondaryText,
+                              accent: accent,
+                              onTap: () => _choose(r, download: false),
+                              onDownload: widget.onDownloadTorrent == null
+                                  ? null
+                                  : () => _choose(r, download: true),
                             ),
-                        ],
+                          );
+                        },
                       ),
               ),
               const SizedBox(height: 8),
@@ -612,7 +954,7 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                       },
                       borderRadius: BorderRadius.circular(6),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
@@ -683,6 +1025,8 @@ class _SheetEmpty extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
+          Icon(Icons.cloud_off_rounded, size: 32, color: secondaryText),
+          const SizedBox(height: 12),
           Text(
             errors.length >= 2
                 ? 'Couldn\'t reach Nyaa or AnimeTosho — check your '
@@ -807,12 +1151,16 @@ class _TorrentRow extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     '${result.source} · ${result.seeders} seeders · ${result.sizeLabel}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: secondaryText, fontSize: 12),
                   ),
                   if (badges.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 4),
                     Text(
                       badges.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: accent, fontSize: 11),
                     ),
                   ],
@@ -862,7 +1210,7 @@ class _TorrentRow extends StatelessWidget {
                     onTap: onDownload,
                     borderRadius: BorderRadius.circular(8),
                     child: Padding(
-                      padding: const EdgeInsets.all(4),
+                      padding: const EdgeInsets.all(8),
                       child: Icon(
                         isDownloading
                             ? Icons.downloading_rounded
@@ -906,111 +1254,134 @@ class _ActiveSessionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: accent.withValues(alpha: 0.4)),
-      ),
-      child: ValueListenableBuilder<TorrentProgress>(
-        valueListenable: session.progress,
-        builder: (BuildContext context, TorrentProgress p, Widget? _) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Icon(Icons.download_rounded, size: 16, color: accent),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      p.complete
-                          ? 'Downloaded — ${session.result.title}'
-                          : p.paused
-                          ? 'Paused — ${session.result.title}'
-                          : 'Downloading — ${session.result.title}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: primaryText,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    onTap: p.complete ? null : (p.paused ? onResume : onPause),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        p.paused
-                            ? Icons.play_arrow_rounded
-                            : Icons.pause_rounded,
-                        size: 20,
-                        color: p.complete ? secondaryText : accent,
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    onTap: () async {
-                      final bool? remove = await showDialog<bool>(
-                        context: context,
-                        builder: (BuildContext context) => AlertDialog(
-                          title: const Text('Remove download?'),
-                          content: const Text(
-                            'This deletes the partially downloaded '
-                            'files. You can start the torrent again '
-                            'later.',
-                          ),
-                          actions: <Widget>[
-                            TextButton(
-                              onPressed: () => Navigator.of(context).pop(false),
-                              child: const Text('Cancel'),
-                            ),
-                            TextButton(
-                              onPressed: () => Navigator.of(context).pop(true),
-                              child: const Text('Remove'),
-                            ),
-                          ],
+    // RepaintBoundary + progress-only ValueListenableBuilder: the
+    // 500 ms progress poll repaints ONLY this card, never the
+    // episode grid below it.
+    return RepaintBoundary(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          color: cardColor,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: accent.withValues(alpha: 0.4)),
+        ),
+        child: ValueListenableBuilder<TorrentProgress>(
+          valueListenable: session.progress,
+          builder: (BuildContext context, TorrentProgress p, Widget? _) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Icon(Icons.download_rounded, size: 16, color: accent),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        p.complete
+                            ? 'Downloaded — ${session.result.title}'
+                            : p.paused
+                            ? 'Paused — ${session.result.title}'
+                            : 'Downloading — ${session.result.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: primaryText,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
                         ),
-                      );
-                      if (remove == true) onRemove();
-                    },
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        Icons.delete_outline_rounded,
-                        size: 20,
-                        color: secondaryText,
                       ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: p.fraction,
-                  minHeight: 4,
-                  backgroundColor: secondaryText.withValues(alpha: 0.25),
-                  valueColor: AlwaysStoppedAnimation<Color>(accent),
+                    InkWell(
+                      onTap: p.complete
+                          ? null
+                          : (p.paused ? onResume : onPause),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(
+                          p.paused
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                          size: 20,
+                          color: p.complete ? secondaryText : accent,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: () async {
+                        final bool? remove = await showAppDialog<bool>(
+                          context: context,
+                          builder: (BuildContext context) => AlertDialog(
+                            title: const Text('Remove download?'),
+                            content: const Text(
+                              'This deletes the partially downloaded '
+                              'files. You can start the torrent again '
+                              'later.',
+                            ),
+                            actions: <Widget>[
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.of(context).pop(false),
+                                child: const Text('Cancel'),
+                              ),
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.of(context).pop(true),
+                                child: const Text('Remove'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (remove == true) onRemove();
+                      },
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 20,
+                          color: secondaryText,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                p.complete
-                    ? '100% · ${session.result.sizeLabel}'
-                    : '${p.percentLabel} · ${p.speedLabel} · '
-                          '${p.peers} connected · ${p.peersFound} found',
-                style: TextStyle(color: secondaryText, fontSize: 12),
-              ),
-            ],
-          );
-        },
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  // Tween between 500 ms polls so the bar glides
+                  // instead of stepping.
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween<double>(end: p.fraction),
+                    duration: const Duration(milliseconds: 500),
+                    curve: Curves.linear,
+                    builder: (BuildContext context, double value, Widget? _) {
+                      return LinearProgressIndicator(
+                        value: value,
+                        minHeight: 4,
+                        backgroundColor:
+                            Theme.of(context).brightness == Brightness.dark
+                            ? AppTheme.trackDark
+                            : AppTheme.trackLight,
+                        valueColor: AlwaysStoppedAnimation<Color>(accent),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  p.complete
+                      ? '100% · ${session.result.sizeLabel}'
+                      : '${p.percentLabel} · ${p.speedLabel} · '
+                            '${p.peers} connected · ${p.peersFound} found',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: secondaryText, fontSize: 12),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

@@ -1,5 +1,9 @@
 import 'dart:convert';
 
+import 'motion.dart';
+import 'polish.dart';
+import '../theme.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -67,6 +71,7 @@ Future<OAuthLoginResult> showOAuthLogin({
   final _LastUrlHolder lastUrlHolder = _LastUrlHolder();
   return showModalBottomSheet<OAuthLoginResult>(
     context: context,
+    sheetAnimationStyle: AppMotion.sheetStyle,
     isScrollControlled: true,
     backgroundColor: const Color(0xFF17171F),
     shape: const RoundedRectangleBorder(
@@ -317,7 +322,7 @@ class _OAuthLoginSheetState extends State<_OAuthLoginSheet> {
     final bool isMal = widget.malState != null;
     final TextEditingController controller = TextEditingController();
     String? error;
-    final String? pasted = await showDialog<String>(
+    final String? pasted = await showAppDialog<String>(
       context: context,
       builder: (BuildContext context) {
         return StatefulBuilder(
@@ -457,16 +462,7 @@ class _OAuthLoginSheetState extends State<_OAuthLoginSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             const SizedBox(height: 8),
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF3A3A48),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
+            const SheetHandle(),
             const SizedBox(height: 16),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -474,12 +470,16 @@ class _OAuthLoginSheetState extends State<_OAuthLoginSheet> {
                 children: <Widget>[
                   const Icon(Icons.lock_rounded, color: Colors.white, size: 20),
                   const SizedBox(width: 8),
-                  Text(
-                    widget.domain,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
+                  Expanded(
+                    child: Text(
+                      widget.domain,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                 ],
@@ -490,7 +490,13 @@ class _OAuthLoginSheetState extends State<_OAuthLoginSheet> {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Text(
                 widget.subtitle,
-                style: const TextStyle(color: Colors.white70, fontSize: 14),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 14,
+                  height: 1.4,
+                ),
               ),
             ),
             const SizedBox(height: 12),

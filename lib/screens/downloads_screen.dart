@@ -1,7 +1,11 @@
 import 'dart:async';
+
+import '../widgets/motion.dart';
+
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:path_provider/path_provider.dart';
 import 'package:reicon_flutter/reicon_flutter.dart';
 
@@ -9,6 +13,7 @@ import '../models.dart';
 import '../services/app_services.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import '../widgets/polish.dart';
 import '../widgets/reicon_icon.dart';
 
 /// Downloads: episodes + torrents saved for offline watching.
@@ -92,10 +97,6 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final Color primaryText = isDark
         ? AppTheme.textPrimaryDark
         : AppTheme.textPrimaryLight;
-    final Color secondaryText = isDark
-        ? AppTheme.textSecondaryDark
-        : AppTheme.textSecondaryLight;
-
     return Scaffold(
       appBar: widget.embedded ? null : AppBar(title: const Text('Downloads')),
       body: ListenableBuilder(
@@ -107,16 +108,13 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               .toList();
           _maybeScanStorage(entries);
           final Widget list = entries.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Text(
-                      'No downloads yet.\nTap the download button on any '
-                      'episode — or Download on a torrent — to save it '
-                      'for offline watching.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: secondaryText, fontSize: 14),
-                    ),
+              ? const Center(
+                  child: AppEmptyState(
+                    icon: Icons.download_for_offline_outlined,
+                    title: 'No downloads yet',
+                    body:
+                        'Kisi episode pe download button dabao — ya torrent '
+                        'pe Download — offline dekhne ke liye save ho jayega.',
                   ),
                 )
               : _DownloadsList(
@@ -201,6 +199,7 @@ class _DownloadsList extends StatelessWidget {
     final List<Anime> catalogue = mockCatalogue();
 
     return ListView.builder(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       padding: EdgeInsets.fromLTRB(16, topPadding, 16, 110),
       itemCount: entries.length + 1,
       itemBuilder: (BuildContext context, int index) {
@@ -225,6 +224,8 @@ class _DownloadsList extends StatelessWidget {
                         storageBytes == null
                             ? 'Downloads storage'
                             : '${formatBytes(storageBytes!)} used',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: primaryText,
                           fontSize: 15,
@@ -311,171 +312,235 @@ class _DownloadsList extends StatelessWidget {
             status == 'paused' ||
             (status == 'failed' && progress > 0);
 
-        return Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          decoration: BoxDecoration(
-            color: card,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: InkWell(
-            onTap: onPlayDownload == null
-                ? null
-                : () => onPlayDownload!(entry.key),
-            borderRadius: BorderRadius.circular(14),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  // Poster thumbnail (rounded), gradient fallback.
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: SizedBox(
-                      width: 56,
-                      height: 80,
-                      child: posterUrl != null && posterUrl.isNotEmpty
-                          ? Image.network(
-                              posterUrl,
-                              fit: BoxFit.cover,
-                              errorBuilder: (
-                                BuildContext context,
-                                Object error,
-                                StackTrace? stack,
-                              ) => _posterFallback(fallback.gradient),
-                            )
-                          : _posterFallback(fallback.gradient),
+        // RepaintBoundary per card: a progress tick repaints the
+        // ticking card only, not its neighbours.
+        return RepaintBoundary(
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: card,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: InkWell(
+              onTap: onPlayDownload == null
+                  ? null
+                  : () => onPlayDownload!(entry.key),
+              borderRadius: BorderRadius.circular(14),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    // Poster thumbnail (rounded), gradient fallback.
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: SizedBox(
+                        width: 56,
+                        height: 80,
+                        child: posterUrl != null && posterUrl.isNotEmpty
+                            ? Image.network(
+                                posterUrl,
+                                fit: BoxFit.cover,
+                                // 56x80 thumb: decode ~168px wide.
+                                cacheWidth: 168,
+                                gaplessPlayback: true,
+                                frameBuilder:
+                                    (
+                                      BuildContext context,
+                                      Widget child,
+                                      int? frame,
+                                      bool wasSynchronouslyLoaded,
+                                    ) {
+                                      if (wasSynchronouslyLoaded) return child;
+                                      return AnimatedOpacity(
+                                        opacity: frame == null ? 0 : 1,
+                                        duration: AppMotion.enter,
+                                        curve: AppMotion.enterCurve,
+                                        child: child,
+                                      );
+                                    },
+                                errorBuilder: (
+                                  BuildContext context,
+                                  Object error,
+                                  StackTrace? stack,
+                                ) => _posterFallback(fallback.gradient),
+                              )
+                            : _posterFallback(fallback.gradient),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: primaryText,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 14,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          children: <Widget>[
-                            Flexible(
-                              child: Text(
-                                metaLine,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: secondaryText,
-                                  fontSize: 12,
-                                ),
-                              ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: primaryText,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
                             ),
-                            if (quality != null && quality.isNotEmpty) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: quality == '4K'
-                                      ? accent
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(5),
-                                  border: quality == '4K'
-                                      ? null
-                                      : Border.all(color: secondaryText),
-                                ),
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: <Widget>[
+                              Flexible(
                                 child: Text(
-                                  quality,
+                                  metaLine,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: quality == '4K'
-                                        ? AppTheme.onAccent(accent)
-                                        : primaryText,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
+                                    color: secondaryText,
+                                    fontSize: 12,
                                   ),
                                 ),
                               ),
+                              if (quality != null && quality.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: quality == '4K'
+                                        ? accent
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: quality == '4K'
+                                        ? null
+                                        : Border.all(color: secondaryText),
+                                  ),
+                                  child: Text(
+                                    quality,
+                                    style: TextStyle(
+                                      color: quality == '4K'
+                                          ? AppTheme.onAccent(accent)
+                                          : primaryText,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
-                        ),
-                        if (showBar) ...<Widget>[
-                          const SizedBox(height: 8),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              value: progress.clamp(0.0, 1.0),
-                              minHeight: 5,
-                              backgroundColor: secondaryText.withValues(
-                                alpha: 0.25,
+                          ),
+                          if (showBar) ...<Widget>[
+                            const SizedBox(height: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              // Glide between ~400 ms progress ticks
+                              // instead of stepping.
+                              child: TweenAnimationBuilder<double>(
+                                tween: Tween<double>(
+                                  end: progress.clamp(0.0, 1.0),
+                                ),
+                                duration: const Duration(milliseconds: 400),
+                                curve: Curves.linear,
+                                builder:
+                                    (
+                                      BuildContext context,
+                                      double value,
+                                      Widget? _,
+                                    ) {
+                                      return LinearProgressIndicator(
+                                        value: value,
+                                        minHeight: 4,
+                                        backgroundColor: isDark
+                                            ? AppTheme.trackDark
+                                            : AppTheme.trackLight,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                              accent,
+                                            ),
+                                      );
+                                    },
                               ),
-                              valueColor: AlwaysStoppedAnimation<Color>(accent),
+                            ),
+                          ],
+                          const SizedBox(height: 6),
+                          Text(
+                            statsLine,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: status == 'failed'
+                                  ? Colors.redAccent
+                                  : secondaryText,
+                              fontSize: 12,
                             ),
                           ),
                         ],
-                        const SizedBox(height: 6),
-                        Text(
-                          statsLine,
-                          style: TextStyle(
-                            color: status == 'failed'
-                                ? Colors.redAccent
-                                : secondaryText,
-                            fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (status == 'downloaded')
+                          IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              Icons.play_circle_fill_rounded,
+                              color: accent,
+                              size: 30,
+                            ),
+                            onPressed: onPlayDownload == null
+                                ? null
+                                : () => onPlayDownload!(entry.key),
+                          )
+                        else if (status == 'downloading')
+                          IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              Icons.pause_circle_filled_rounded,
+                              color: accent,
+                              size: 30,
+                            ),
+                            onPressed: services == null
+                                ? null
+                                : () => _pause(entry.key, record),
+                          )
+                        else if (status == 'paused' || status == 'failed')
+                          IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              Icons.play_circle_fill_rounded,
+                              color: accent,
+                              size: 30,
+                            ),
+                            onPressed: services == null
+                                ? null
+                                : () => _resume(entry.key, record),
                           ),
+                        IconButton(
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          padding: EdgeInsets.zero,
+                          icon: ReiconIcon(Reicon.outline.trash, size: 22),
+                          onPressed: () =>
+                              _confirmDelete(context, entry, record),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(width: 4),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      if (status == 'downloaded')
-                        IconButton(
-                          icon: Icon(
-                            Icons.play_circle_fill_rounded,
-                            color: accent,
-                            size: 30,
-                          ),
-                          onPressed: onPlayDownload == null
-                              ? null
-                              : () => onPlayDownload!(entry.key),
-                        )
-                      else if (status == 'downloading')
-                        IconButton(
-                          icon: Icon(
-                            Icons.pause_circle_filled_rounded,
-                            color: accent,
-                            size: 30,
-                          ),
-                          onPressed: services == null
-                              ? null
-                              : () => _pause(entry.key, record),
-                        )
-                      else if (status == 'paused' || status == 'failed')
-                        IconButton(
-                          icon: Icon(
-                            Icons.play_circle_fill_rounded,
-                            color: accent,
-                            size: 30,
-                          ),
-                          onPressed: services == null
-                              ? null
-                              : () => _resume(entry.key, record),
-                        ),
-                      IconButton(
-                        icon: ReiconIcon(Reicon.outline.trash, size: 22),
-                        onPressed: () => _confirmDelete(context, entry, record),
-                      ),
-                    ],
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -524,7 +589,7 @@ class _DownloadsList extends StatelessWidget {
     MapEntry<String, String> entry,
     Map<String, dynamic>? record,
   ) async {
-    final bool? confirmed = await showDialog<bool>(
+    final bool? confirmed = await showAppDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Delete download?'),

@@ -32,3 +32,8 @@ Runner/GeneratedPluginRegistrant.*
 !default.mode2v3
 !default.pbxuser
 !default.perspectivev3
+
+# Go torrent engine (gomobile CI build product, never commit the binary;
+# ios/EnginePackage/Package.swift stays in git and references it)
+EnginePackage/Engine.xcframework/
+EnginePackage/.build/

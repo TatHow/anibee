@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../models.dart';
 import '../services/anilist_service.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/poster.dart';
+import '../widgets/polish.dart';
 import '../widgets/premium_picker.dart';
 
 /// Search: field + genre chips + poster grid.
@@ -123,14 +125,14 @@ class _SearchScreenState extends State<SearchScreen> {
     final String q = _controller.text.trim();
     if (q.length < 2) return;
     try {
-      final ({List<Anime> results, bool lookupFailed}) r =
-          await widget.anilist.searchAnimeDetailed(
-        q,
-        genre: _genre == 'All' ? null : _genre,
-        year: _year,
-        status: _statusFilter,
-        format: _formatFilter,
-      );
+      final ({List<Anime> results, bool lookupFailed}) r = await widget.anilist
+          .searchAnimeDetailed(
+            q,
+            genre: _genre == 'All' ? null : _genre,
+            year: _year,
+            status: _statusFilter,
+            format: _formatFilter,
+          );
       if (!mounted || _controller.text.trim() != q) return;
       setState(() {
         _remote = r.results;
@@ -195,8 +197,8 @@ class _SearchScreenState extends State<SearchScreen> {
     // 0.2.12: match the season-stripped query too — "Black Clover
     // S2" must find the local "Black Clover" entry (the raw
     // `contains` never matches a suffixed query).
-    final String stripped =
-        AniListService.stripSeasonSuffix(_query).toLowerCase();
+    final String stripped = AniListService.stripSeasonSuffix(_query)
+        .toLowerCase();
     return mockCatalogue().where((Anime a) {
       final String title = a.title.toLowerCase();
       final bool matchesQuery =
@@ -283,6 +285,7 @@ class _SearchScreenState extends State<SearchScreen> {
     final List<Anime> results = _mergedResults(_localResults());
 
     return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(900),
       padding: const EdgeInsets.only(bottom: 110),
       children: <Widget>[
         Padding(
@@ -307,7 +310,11 @@ class _SearchScreenState extends State<SearchScreen> {
             decoration: InputDecoration(
               hintText: 'Search anime...',
               hintStyle: TextStyle(color: secondaryText),
-              prefixIcon: Icon(Icons.search_rounded, color: secondaryText),
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                color: secondaryText,
+                size: 20,
+              ),
               suffixIcon: _searching
                   ? Padding(
                       padding: const EdgeInsets.all(12),
@@ -324,17 +331,22 @@ class _SearchScreenState extends State<SearchScreen> {
                   // is non-empty (the spinner owns the slot while
                   // a search is in flight).
                   : _query.isNotEmpty
-                      ? IconButton(
-                          tooltip: 'Clear search',
-                          onPressed: _clearQuery,
-                          icon: Icon(
-                            Icons.clear_rounded,
-                            color: secondaryText,
-                          ),
-                        )
-                      : null,
+                  ? IconButton(
+                      tooltip: 'Clear search',
+                      onPressed: _clearQuery,
+                      icon: Icon(
+                        Icons.clear_rounded,
+                        color: secondaryText,
+                        size: 20,
+                      ),
+                    )
+                  : null,
               filled: true,
               fillColor: isDark ? AppTheme.cardDark : AppTheme.cardLight,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(14),
                 borderSide: BorderSide.none,
@@ -342,9 +354,9 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         SizedBox(
-          height: 36,
+          height: 40,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -353,26 +365,46 @@ class _SearchScreenState extends State<SearchScreen> {
             itemBuilder: (BuildContext context, int index) {
               final String genre = _genres[index];
               final bool selected = genre == _genre;
-              return ChoiceChip(
-                label: Text(genre),
-                selected: selected,
-                selectedColor: accent,
-                backgroundColor: isDark
-                    ? AppTheme.cardDark
-                    : AppTheme.cardLight,
-                labelStyle: TextStyle(
-                  color: selected ? Colors.white : primaryText,
-                  fontWeight: FontWeight.w600,
-                ),
-                onSelected: (_) {
+              // Same pill as Home's genre chips (0.2.39 polish):
+              // ChoiceChip's white selected label vanished on a
+              // white accent and its checkmark made the pill jump
+              // wider on select.
+              return InkWell(
+                onTap: () {
                   setState(() => _genre = genre);
                   _onFilterChanged();
                 },
+                borderRadius: BorderRadius.circular(20),
+                child: AnimatedContainer(
+                  duration: AppMotion.enter,
+                  curve: AppMotion.enterCurve,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? accent
+                        : (isDark ? AppTheme.cardDark : AppTheme.cardLight),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    genre,
+                    style: TextStyle(
+                      color: selected
+                          ? AppTheme.onAccent(accent)
+                          : secondaryText,
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
               );
             },
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         // 0.2.11 filters: year / status / format pickers. Each opens
         // the premium picker; 'All' clears that filter.
         Padding(
@@ -433,24 +465,30 @@ class _SearchScreenState extends State<SearchScreen> {
                         await widget.store.clearRecentSearches();
                         if (mounted) setState(() {});
                       },
-                      child: Text(
-                        'Clear all',
-                        style: TextStyle(
-                          color: accent,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          'Clear all',
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 for (final String term in widget.store.recentSearches)
                   InkWell(
                     onTap: () => _runRecentSearch(term),
                     borderRadius: BorderRadius.circular(10),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
                       child: Row(
                         children: <Widget>[
                           Icon(
@@ -476,7 +514,7 @@ class _SearchScreenState extends State<SearchScreen> {
                               if (mounted) setState(() {});
                             },
                             child: Padding(
-                              padding: const EdgeInsets.all(4),
+                              padding: const EdgeInsets.all(8),
                               child: Icon(
                                 Icons.close_rounded,
                                 color: secondaryText,
@@ -498,6 +536,8 @@ class _SearchScreenState extends State<SearchScreen> {
               '${results.length} result${results.length == 1 ? '' : 's'}'
               '${_query.isNotEmpty ? " for '$_query'" : ''}'
               '${_searching ? ' • searching AniList…' : ''}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(color: secondaryText, fontSize: 13),
             ),
           ),
@@ -518,47 +558,52 @@ class _SearchScreenState extends State<SearchScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Text(
               'AniList: ${widget.anilist.lastSearchDiagnostic?.summary ?? 'not searched yet'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(color: secondaryText, fontSize: 12),
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              mainAxisSpacing: 16,
-              crossAxisSpacing: 12,
-              childAspectRatio: 0.62,
-            ),
-            itemCount: results.length,
-            itemBuilder: (BuildContext context, int index) {
-              final Anime anime = results[index];
-              return PosterCard(
-                anime: anime,
-                width: double.infinity,
-                onTap: () {
-                  // 0.2.25: acting on a search result records the
-                  // search — the user found what they wanted.
-                  // Typing alone never records anything.
-                  if (_query.trim().length >= 2) {
-                    unawaited(widget.store.addRecentSearch(_query.trim()));
-                  }
-                  widget.onOpenAnime(anime);
-                },
-              );
-            },
-          ),
-        ),
-        if (results.isEmpty && !_searching)
+        if (_searching && results.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: PosterGridSkeleton(),
+          )
+        else
           Padding(
-            padding: const EdgeInsets.all(32),
-            child: Text(
-              'No anime found. Try another search.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: secondaryText, fontSize: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                mainAxisSpacing: 16,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.62,
+              ),
+              itemCount: results.length,
+              itemBuilder: (BuildContext context, int index) {
+                final Anime anime = results[index];
+                return PosterCard(
+                  anime: anime,
+                  width: double.infinity,
+                  onTap: () {
+                    // 0.2.25: acting on a search result records the
+                    // search — the user found what they wanted.
+                    // Typing alone never records anything.
+                    if (_query.trim().length >= 2) {
+                      unawaited(widget.store.addRecentSearch(_query.trim()));
+                    }
+                    widget.onOpenAnime(anime);
+                  },
+                );
+              },
             ),
+          ),
+        if (results.isEmpty && !_searching)
+          const AppEmptyState(
+            icon: Icons.search_off_rounded,
+            title: 'No anime found. Try another search.',
+            body: 'Spelling check karo, ya genre filter hata ke dekho.',
           ),
       ],
     );
@@ -586,16 +631,20 @@ class _FilterButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color card = isDark ? AppTheme.cardDark : AppTheme.cardLight;
-    final Color primaryText =
-        isDark ? AppTheme.textPrimaryDark : AppTheme.textPrimaryLight;
-    final Color secondaryText =
-        isDark ? AppTheme.textSecondaryDark : AppTheme.textSecondaryLight;
+    final Color primaryText = isDark
+        ? AppTheme.textPrimaryDark
+        : AppTheme.textPrimaryLight;
+    final Color secondaryText = isDark
+        ? AppTheme.textSecondaryDark
+        : AppTheme.textSecondaryLight;
     return Expanded(
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        child: AnimatedContainer(
+          duration: AppMotion.enter,
+          curve: AppMotion.enterCurve,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
           decoration: BoxDecoration(
             color: card,
             borderRadius: BorderRadius.circular(10),

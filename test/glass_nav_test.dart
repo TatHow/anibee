@@ -443,10 +443,30 @@ void main() {
   /// .shrunk] from scroll direction; height morphs 56 -> 48.
   group('0.2.38 scroll-shrink nav', () {
     test('navShrunkForScroll thresholds', () {
-      // Near the top: always expanded, whatever the direction.
+      // 0.2.39 (user video: "navigation start se hi chota nhi
+      // hota neeche scroll pe"): shrink IMMEDIATELY when downward
+      // scrolling begins — no 80px dead zone. Only a few px past
+      // the top are ignored (bounce/jitter at pixels ~0).
       expect(
         navShrunkForScroll(
-          current: true,
+          current: false,
+          direction: ScrollDirection.reverse,
+          pixels: 20,
+        ),
+        isTrue,
+      );
+      expect(
+        navShrunkForScroll(
+          current: false,
+          direction: ScrollDirection.reverse,
+          pixels: 9,
+        ),
+        isTrue,
+      );
+      // Tiny reverse wiggle at the very top does not shrink.
+      expect(
+        navShrunkForScroll(
+          current: false,
           direction: ScrollDirection.reverse,
           pixels: 0,
         ),
@@ -455,12 +475,12 @@ void main() {
       expect(
         navShrunkForScroll(
           current: true,
-          direction: ScrollDirection.idle,
-          pixels: 40,
+          direction: ScrollDirection.reverse,
+          pixels: 8,
         ),
         isFalse,
       );
-      // Scrolling down past the threshold shrinks.
+      // Scrolling down deep in the page shrinks (unchanged).
       expect(
         navShrunkForScroll(
           current: false,
@@ -469,16 +489,7 @@ void main() {
         ),
         isTrue,
       );
-      // Small downward wiggle near the top does not shrink.
-      expect(
-        navShrunkForScroll(
-          current: false,
-          direction: ScrollDirection.reverse,
-          pixels: 60,
-        ),
-        isFalse,
-      );
-      // Scrolling up expands.
+      // Scrolling up expands immediately, anywhere.
       expect(
         navShrunkForScroll(
           current: true,
@@ -487,7 +498,24 @@ void main() {
         ),
         isFalse,
       );
-      // Idle keeps the current state.
+      expect(
+        navShrunkForScroll(
+          current: true,
+          direction: ScrollDirection.forward,
+          pixels: 20,
+        ),
+        isFalse,
+      );
+      // Near the top: always expanded, whatever the direction.
+      expect(
+        navShrunkForScroll(
+          current: true,
+          direction: ScrollDirection.idle,
+          pixels: 8,
+        ),
+        isFalse,
+      );
+      // Idle keeps the current state (past the top guard).
       expect(
         navShrunkForScroll(
           current: true,
@@ -495,6 +523,14 @@ void main() {
           pixels: 200,
         ),
         isTrue,
+      );
+      expect(
+        navShrunkForScroll(
+          current: false,
+          direction: ScrollDirection.idle,
+          pixels: 200,
+        ),
+        isFalse,
       );
     });
 

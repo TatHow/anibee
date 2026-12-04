@@ -5,6 +5,8 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:liquid_glass_bottom_nav/liquid_glass_bottom_nav.dart';
 import 'package:reicon_flutter/reicon_flutter.dart';
 
+import '../theme.dart';
+import 'motion.dart';
 import 'reicon_icon.dart';
 
 /// The bottom navigation pill — the ONLY liquid-glass surface in the app.
@@ -82,7 +84,7 @@ class GlassNavBar extends StatelessWidget {
   static const double shrunkPillHeight = 48.0;
 
   /// Morph duration for height (shell insets use the same).
-  static const Duration morphDuration = Duration(milliseconds: 280);
+  static const Duration morphDuration = AppMotion.enter;
 
   // Navigation icons are Reicon (reicon.dev, MIT) — outline for
   // unselected, filled for the selected tab (0.2.38 reference
@@ -101,11 +103,9 @@ class GlassNavBar extends StatelessWidget {
     // shrunk; the shell animates the side insets with the same
     // duration/curve so the pill morphs as one piece.
     return TweenAnimationBuilder<double>(
-      tween: Tween<double>(
-        end: shrunk ? shrunkPillHeight : glassPillHeight,
-      ),
+      tween: Tween<double>(end: shrunk ? shrunkPillHeight : glassPillHeight),
       duration: morphDuration,
-      curve: Curves.easeOutCubic,
+      curve: AppMotion.enterCurve,
       builder: (BuildContext context, double height, Widget? _) {
         if (navStyle != 'blurry') return _buildLiquidGlass(context, height);
         return _buildBlurry(height);
@@ -167,7 +167,7 @@ class GlassNavBar extends StatelessWidget {
             // uses the filled glyph (0.2.38 reference look).
             iconWidget: ReiconIcon(
               i == currentIndex ? _items[i].filledIcon : _items[i].icon,
-              size: shrunk ? 21 : 22,
+              size: 21 + (height - shrunkPillHeight) / 8,
             ),
           ),
       ],
@@ -175,7 +175,7 @@ class GlassNavBar extends StatelessWidget {
       onTap: onTap,
       activeColor: accent,
       inactiveColor: isDark ? const Color(0xFFC7C7D1) : const Color(0xFF6E6E80),
-      iconSize: shrunk ? 21 : 22,
+      iconSize: 21 + (height - shrunkPillHeight) / 8,
       labelStyle: TextStyle(
         fontSize: 10,
         fontWeight: FontWeight.w600,
@@ -221,11 +221,7 @@ class GlassNavBar extends StatelessWidget {
           // only item renderer, and a second copy of the icons +
           // labels (slightly offset) is the "reflection" the user
           // saw on 0.2.15.
-          _buildPill(
-            height: height,
-            blurred: false,
-            includeButtons: false,
-          ),
+          _buildPill(height: height, blurred: false, includeButtons: false),
           glassInBox,
           // Thin neutral rim on the pill's exact outline, above the
           // glass so it reads on every theme. IgnorePointer so taps
@@ -312,6 +308,7 @@ class GlassNavBar extends StatelessWidget {
                       accent: accent,
                       isDark: isDark,
                       shrunk: shrunk,
+                      height: height,
                       onTap: () => onTap(i),
                     ),
                   ),
@@ -345,6 +342,7 @@ class _NavButton extends StatelessWidget {
     required this.accent,
     required this.isDark,
     required this.shrunk,
+    required this.height,
     required this.onTap,
   });
 
@@ -353,6 +351,10 @@ class _NavButton extends StatelessWidget {
   final Color accent;
   final bool isDark;
   final bool shrunk;
+
+  /// Animated pill height — icon size derives from it so the glyph
+  /// shrinks WITH the morph instead of jumping 22 -> 21 at the start.
+  final double height;
   final VoidCallback onTap;
 
   @override
@@ -365,58 +367,72 @@ class _NavButton extends StatelessWidget {
         : (isDark ? const Color(0xFFC7C7D1) : const Color(0xFF6E6E80));
     final Widget icon = ReiconIcon(
       selected ? item.filledIcon : item.icon,
-      size: shrunk ? 21 : 22,
+      size: 21 + (height - GlassNavBar.shrunkPillHeight) / 8,
       color: color,
     );
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(GlassNavBar.pillRadius),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          // Shrunk + selected: soft pink bubble behind the icon
-          // (0.2.38 reference look). Expanded keeps the plain
-          // filled icon + pink label.
-          if (shrunk && selected)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.22),
-                borderRadius: BorderRadius.circular(999),
+    return PressScale(
+      scale: 0.92,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(GlassNavBar.pillRadius),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            // Shrunk + selected: soft pink bubble behind the icon
+            // (0.2.38 reference look). Expanded keeps the plain
+            // filled icon + pink label.
+            if (shrunk && selected)
+              AnimatedContainer(
+                duration: AppMotion.enter,
+                curve: AppMotion.enterCurve,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: icon,
+              )
+            else
+              icon,
+            if (!shrunk) ...<Widget>[
+              const SizedBox(height: 2),
+              AnimatedDefaultTextStyle(
+                duration: AppMotion.enter,
+                curve: AppMotion.enterCurve,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 10,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+                child: Text(item.label),
               ),
-              child: icon,
-            )
-          else
-            icon,
-          if (!shrunk) ...<Widget>[
-            const SizedBox(height: 2),
-            Text(
-              item.label,
-              style: TextStyle(
-                color: color,
-                fontSize: 10,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
 }
 
-/// 0.2.38 scroll-shrink decision (pure — unit-tested): scrolling
-/// down (reverse) past a small threshold shrinks the pill;
-/// scrolling up (forward) expands it; near the top it is always
-/// expanded. The thresholds keep it from jittering on small
-/// scroll wiggles at the top of a page.
+/// Scroll-shrink decision (pure — unit-tested). 0.2.38 shrank
+/// only past 80 px and expanded at <= 40 px, so the pill stayed
+/// wide for the first stretch of a downward scroll (user video:
+/// "navigation start se hi chota nhi hota neeche scroll pe").
+/// 0.2.39: shrink IMMEDIATELY when downward (reverse) scrolling
+/// begins — the only threshold is a few px past the top, just
+/// enough to ignore bounce/jitter at pixels ~0 — and expand
+/// immediately on forward scroll or back near the top. The
+/// decision is direction-based, so it cannot flicker mid-scroll.
 bool navShrunkForScroll({
   required bool current,
   required ScrollDirection direction,
   required double pixels,
 }) {
-  if (pixels <= 40) return false;
-  if (direction == ScrollDirection.reverse && pixels > 80) return true;
+  if (pixels <= 8) return false;
+  if (direction == ScrollDirection.reverse) return true;
   if (direction == ScrollDirection.forward) return false;
   return current;
 }

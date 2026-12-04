@@ -56,7 +56,9 @@ void main() {
       findsOneWidget,
     );
     await tester.tap(find.text('AniList login failed — no token returned.'));
+    // Banner slides/fades out over 200ms (0.2.39) before removal.
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(
       find.text('AniList login failed — no token returned.'),
       findsNothing,
@@ -74,6 +76,7 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 3));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(
       find.text('AniList login failed — no token returned.'),
       findsNothing,

@@ -1,23 +1,26 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anibee/services/torrent_search.dart';
 import 'package:anibee/services/torrent_service.dart';
 import 'package:anibee/settings_store.dart';
-import 'package:dtorrent_task_v2/dtorrent_task_v2.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 0.2.36: torrent service — file picking, partial-download
-/// bookkeeping, progress labels, and (live-engine) start/stop of a
-/// real task with no peers. The live-engine test proves the
-/// runZonedGuarded start path does not crash or hang on this VM;
-/// real peer discovery (tracker/DHT) is NOT proven here — UDP is
-/// blocked on this VM — so phone testing must confirm real peers
-/// connect.
+/// 0.2.39: torrent service over the Go engine (anacrolix/torrent,
+/// gomobile-bound). The engine itself is faked here with a loopback
+/// HTTP server implementing the exact contract (see engine/);
+/// these tests prove the Dart side: add → buffered-head gate →
+/// stream URL, honest zero-peer failure, pause/resume/remove
+/// endpoint calls, Downloads-card registration/completion, and
+/// partial-download bookkeeping. Real peer connection is proven
+/// by the engine's own swarm test + the phone test — never here.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // flutter_test mocks HttpClient (400 for everything); the fake
+  // engine tests need a real loopback client.
+  HttpOverrides.global = _RealHttpOverrides();
 
   setUpAll(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -29,55 +32,42 @@ void main() {
   });
 
   late Directory tmp;
-  late TorrentService service;
 
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('torrent_service_test');
-    service = TorrentService(baseDirOverride: tmp);
     addTearDown(() async {
-      service.dispose();
       try {
         await tmp.delete(recursive: true);
       } catch (_) {}
     });
   });
 
-  group('pickVideoFile', () {
-    test('picks the largest video file in a multi-file torrent', () async {
-      final Directory src = Directory('${tmp.path}/src');
-      await src.create();
-      await File('${src.path}/subs.srt').writeAsString('subs');
-      await File('${src.path}/small.mp4')
-          .writeAsBytes(List<int>.filled(100, 1));
-      await File('${src.path}/episode.mkv')
-          .writeAsBytes(List<int>.filled(5000, 2));
-      final TorrentModel model = await TorrentCreator.createTorrent(
-        src.path,
-        TorrentCreationOptions(),
-      );
-      expect(model.files.length, 3);
-      final int picked = TorrentService.pickVideoFile(model);
-      expect(model.files[picked].name, 'episode.mkv');
-    });
-
-    test('single-file torrent picks its only file', () async {
-      final File f = File('${tmp.path}/movie.mp4');
-      await f.writeAsBytes(List<int>.filled(1000, 3));
-      final TorrentModel model = await TorrentCreator.createTorrent(
-        f.path,
-        TorrentCreationOptions(),
-      );
-      expect(TorrentService.pickVideoFile(model), 0);
-      expect(model.files.single.name, 'movie.mp4');
-    });
-  });
+  TorrentResult resultFor(String hash) => TorrentResult(
+    source: 'Nyaa',
+    title: '[Test] Movie 2160p',
+    infoHash: hash,
+    magnet: 'magnet:?xt=urn:btih:$hash',
+    seeders: 59,
+    leechers: 3,
+    downloads: 100,
+    sizeBytes: 20000000,
+  );
 
   group('partial downloads on disk', () {
+    late TorrentService service;
+
+    setUp(() {
+      service = TorrentService(baseDirOverride: tmp);
+      addTearDown(service.dispose);
+    });
+
     Future<void> writePartial({
       required String hash,
       required String fileName,
       required int fileSize,
       required int have,
+      int? persistedBytes,
+      bool? complete,
     }) async {
       final Directory dir = Directory('${tmp.path}/downloads/torrents/$hash');
       await dir.create(recursive: true);
@@ -88,6 +78,8 @@ void main() {
           'source': 'Nyaa',
           'fileName': fileName,
           'fileSize': fileSize,
+          'downloadedBytes': ?persistedBytes,
+          'complete': ?complete,
         }),
       );
       await File('${dir.path}/$fileName')
@@ -110,6 +102,27 @@ void main() {
       expect(await service.isDownloaded('abc123'), isFalse);
     });
 
+    test(
+      'partialFor prefers persisted engine bytes over preallocated '
+      'file length (0.2.39)',
+      () async {
+        // Go engine storage may preallocate: file length == full
+        // size while only 420 bytes are really downloaded.
+        await writePartial(
+          hash: 'prealloc',
+          fileName: 'movie.mkv',
+          fileSize: 1000,
+          have: 1000,
+          persistedBytes: 420,
+          complete: false,
+        );
+        final TorrentPartial? p = await service.partialFor('prealloc');
+        expect(p, isNotNull);
+        expect(p!.downloadedBytes, 420);
+        expect(await service.isDownloaded('prealloc'), isFalse);
+      },
+    );
+
     test('isDownloaded is true only when the file is complete', () async {
       await writePartial(
         hash: 'def456',
@@ -123,6 +136,19 @@ void main() {
       expect(url, endsWith('movie.mp4'));
     });
 
+    test('isDownloaded trusts the persisted complete flag', () async {
+      await writePartial(
+        hash: 'done42',
+        fileName: 'movie.mkv',
+        fileSize: 1000,
+        have: 1000,
+        persistedBytes: 1000,
+        complete: true,
+      );
+      expect(await service.isDownloaded('done42'), isTrue);
+      expect(await service.partialFor('done42'), isNull);
+    });
+
     test('partialFor is null without a session file', () async {
       expect(await service.partialFor('nope'), isNull);
       expect(await service.isDownloaded('nope'), isFalse);
@@ -130,7 +156,7 @@ void main() {
     });
 
     test(
-      'removeTorrentDownload deletes files + Downloads entry (0.2.37)',
+      'removeTorrentDownload deletes files + Downloads entry',
       () async {
         await writePartial(
           hash: 'feed42',
@@ -209,91 +235,241 @@ void main() {
     });
   });
 
-  group('start error handling (0.2.38)', () {
-    test('socket errors during start are non-fatal', () {
-      // The exact phone crash: UPnP SSDP multicast send failing
-      // with EHOSTUNREACH on iOS, delivered as a stream error.
-      const SocketException crash = SocketException(
-        'Send failed',
-        osError: OSError('No route to host', 65),
-        address: null,
-        port: 0,
+  group('Go engine contract (fake engine)', () {
+    late FakeEngine engine;
+    late TorrentService service;
+
+    setUp(() async {
+      engine = await FakeEngine.start();
+      service = TorrentService(
+        baseDirOverride: tmp,
+        engineStarter: (_) async => engine.port,
+        zeroPeerTimeout: const Duration(seconds: 2),
+        bufferTimeout: const Duration(seconds: 5),
       );
-      expect(TorrentService.isNonFatalStartError(crash), isTrue);
-      expect(
-        TorrentService.isNonFatalStartError(StateError('boom')),
-        isFalse,
+      addTearDown(() async {
+        service.dispose();
+        await engine.close();
+      });
+    });
+
+    test(
+      'startStreaming adds, waits for the buffered head, and '
+      'exposes the engine stream URL',
+      () async {
+        engine.status = <String, dynamic>{
+          'fraction': 0.6,
+          'downloadedBytes': 12000000,
+          'totalBytes': 20000000,
+          'speedBps': 12582912,
+          'peersConnected': 31,
+          'peersFound': 44,
+          'complete': false,
+          'paused': false,
+          'headBytes': 12000000,
+          'hasMetadata': true,
+        };
+        final List<String> lines = <String>[];
+        final TorrentSession session = await service.startStreaming(
+          resultFor('aaaa1111'),
+          onStatus: lines.add,
+        );
+        expect(session.fileName, 'movie.mkv');
+        expect(session.fileSize, 20000000);
+        expect(
+          service.streamUrlFor(session),
+          'http://127.0.0.1:${engine.port}/stream/aaaa1111',
+        );
+        expect(engine.calls, contains('POST /torrents'));
+        final Map<String, dynamic> addBody = engine.bodies['POST /torrents']!;
+        expect(addBody['magnet'], 'magnet:?xt=urn:btih:aaaa1111');
+        expect(
+          addBody['downloadDir'],
+          endsWith('/downloads/torrents/aaaa1111'),
+        );
+        expect(
+          (addBody['extraTrackers'] as List).length,
+          TorrentService.extraHttpTrackers.length,
+        );
+        expect(service.activeSession.value, same(session));
+        await service.stopSession();
+        expect(service.activeSession.value, isNull);
+        expect(engine.calls, contains('POST /torrents/aaaa1111/remove'));
+        expect(
+          engine.bodies['POST /torrents/aaaa1111/remove']!['deleteFiles'],
+          isFalse,
+        );
+      },
+    );
+
+    test('zero peers fails honestly, never a dead stream', () async {
+      engine.status = <String, dynamic>{
+        'fraction': 0,
+        'downloadedBytes': 0,
+        'totalBytes': 20000000,
+        'speedBps': 0,
+        'peersConnected': 0,
+        'peersFound': 0,
+        'complete': false,
+        'paused': false,
+        'headBytes': 0,
+        'hasMetadata': true,
+      };
+      await expectLater(
+        service.startStreaming(resultFor('bbbb2222')),
+        throwsA(
+          isA<TorrentException>().having(
+            (TorrentException e) => e.message,
+            'message',
+            contains('No peers found'),
+          ),
+        ),
       );
+      expect(service.activeSession.value, isNull);
+    });
+
+    test('pause / resume hit the engine endpoints', () async {
+      engine.status = <String, dynamic>{
+        'fraction': 0.6,
+        'downloadedBytes': 12000000,
+        'totalBytes': 20000000,
+        'speedBps': 1000000,
+        'peersConnected': 5,
+        'peersFound': 9,
+        'complete': false,
+        'paused': false,
+        'headBytes': 12000000,
+        'hasMetadata': true,
+      };
+      final TorrentSession session = await service.startStreaming(
+        resultFor('cccc3333'),
+      );
+      await service.pauseSession();
+      expect(session.progress.value.paused, isTrue);
+      expect(engine.calls, contains('POST /torrents/cccc3333/pause'));
+      await service.resumeSession();
+      expect(session.progress.value.paused, isFalse);
+      expect(engine.calls, contains('POST /torrents/cccc3333/resume'));
       expect(
-        TorrentService.isNonFatalStartError(TimeoutException('slow')),
-        isFalse,
+        engine.bodies['POST /torrents/cccc3333/resume']!['magnet'],
+        'magnet:?xt=urn:btih:cccc3333',
       );
     });
 
-    test('start failure message is plain language, never raw', () {
-      const SocketException crash = SocketException(
-        'Send failed',
-        osError: OSError('No route to host', 65),
-        port: 0,
-      );
-      final String message = TorrentService.startFailureMessage(crash);
-      expect(message, isNot(contains('SocketException')));
-      expect(message, isNot(contains('errno')));
-      expect(message, isNot(contains('0.0.0.0')));
-      expect(message, isNot(contains('65')));
-      expect(message.length, lessThan(120));
-    });
-  });
+    test(
+      'startDownload registers the card and completion marks it '
+      'downloaded + clears the session',
+      () async {
+        engine.status = <String, dynamic>{
+          'fraction': 0.5,
+          'downloadedBytes': 10000000,
+          'totalBytes': 20000000,
+          'speedBps': 5000000,
+          'peersConnected': 12,
+          'peersFound': 20,
+          'complete': false,
+          'paused': false,
+          'headBytes': 10000000,
+          'hasMetadata': true,
+        };
+        final SettingsStore store = await SettingsStore.load();
+        final TorrentSession session = await service.startDownload(
+          resultFor('dddd4444'),
+          meta: const TorrentDownloadMeta(
+            animeTitle: 'Spirited Away',
+            episodeNumber: null,
+          ),
+          store: store,
+        );
+        final String key = TorrentService.storeKeyFor('dddd4444');
+        expect(store.downloadStatus[key], 'downloading');
+        expect(store.downloadRecordFor(key)?['kind'], 'torrent');
+        expect(store.downloadRecordFor(key)?['title'], 'Spirited Away');
 
-  group('live engine (no peers)', () {
-    test('a real task starts and stops without crashing', () async {
-      // Tiny single-file torrent, no trackers, no peers: start()
-      // must return (it announces to nothing) and stop() must end
-      // it. The brief's UPnP/LSD hazards are exactly what this
-      // guards — a hang here fails the test on timeout.
-      final File f = File('${tmp.path}/tiny.mp4');
-      await f.writeAsBytes(List<int>.filled(1024, 7));
-      final TorrentModel model = await TorrentCreator.createTorrent(
-        f.path,
-        TorrentCreationOptions(),
-      );
-      final TorrentService live = TorrentService(
-        baseDirOverride: Directory('${tmp.path}/live'),
-      );
-      addTearDown(live.dispose);
-      // Drive the private start path through the public API is
-      // impossible without a search result + .torrent bytes, so
-      // this test constructs the task directly with the same
-      // call the service makes, inside the same guard.
-      final TorrentTask task = TorrentTask.newTask(
-        model,
-        '${tmp.path}/live/torrents/${model.infoHash}',
-        true,
-        null,
-        null,
-        SequentialConfig.forVideoStreaming(),
-      );
-      Object? zoneError;
-      await runZonedGuarded<Future<void>>(
-        () async {
-          await task.start().timeout(const Duration(seconds: 30));
-        },
-        (Object error, StackTrace stack) {
-          zoneError ??= error;
-        },
-      );
-      // 0.2.38: engine start must produce NO zone errors at all.
-      // Discovery-socket failures (UPnP/NAT-PMP multicast/UDP on
-      // iOS, blocked UDP on this VM) are guarded inside the
-      // vendored engine — onError on every socket listen, LSD
-      // disabled — so nothing may escape into the zone. Before
-      // the fix this VM run DID produce a zone SocketException
-      // (and the phone died on it: "Torrent engine crashed while
-      // starting"). Real peer discovery is still NOT proven here
-      // (UDP blocked on the VM); the phone test proves peers.
-      expect(zoneError, isNull);
-      expect(task.connectedPeersNumber, 0);
-      await task.stop().timeout(const Duration(seconds: 10));
-    }, timeout: const Timeout(Duration(seconds: 60)));
+        engine.status = <String, dynamic>{
+          ...engine.status,
+          'fraction': 1.0,
+          'downloadedBytes': 20000000,
+          'speedBps': 0,
+          'complete': true,
+          'headBytes': 20000000,
+        };
+        // Poll loop runs every 500 ms; wait for completion to land.
+        for (int i = 0; i < 40; i++) {
+          if (store.downloadStatus[key] == 'downloaded') break;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(store.downloadStatus[key], 'downloaded');
+        expect(service.activeSession.value, isNull);
+        expect(session.isComplete, isTrue);
+        // File kept: engine remove with deleteFiles false.
+        expect(
+          engine.bodies['POST /torrents/dddd4444/remove']?['deleteFiles'],
+          isFalse,
+        );
+      },
+    );
   });
 }
+
+/// Loopback stand-in for the Go engine's HTTP API.
+class FakeEngine {
+  FakeEngine._(this._server);
+
+  final HttpServer _server;
+  final List<String> calls = <String>[];
+  final Map<String, Map<String, dynamic>> bodies =
+      <String, Map<String, dynamic>>{};
+  Map<String, dynamic> status = <String, dynamic>{};
+
+  int get port => _server.port;
+
+  static Future<FakeEngine> start() async {
+    final HttpServer server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    final FakeEngine engine = FakeEngine._(server);
+    server.listen(engine._handle);
+    return engine;
+  }
+
+  Future<void> close() => _server.close(force: true);
+
+  Future<void> _handle(HttpRequest req) async {
+    final String key = '${req.method} ${req.uri.path}';
+    calls.add(key);
+    final String bodyText = await utf8.decoder.bind(req).join();
+    if (bodyText.isNotEmpty) {
+      try {
+        bodies[key] = Map<String, dynamic>.from(
+          jsonDecode(bodyText) as Map,
+        );
+      } catch (_) {}
+    }
+    req.response.headers.contentType = ContentType.json;
+    if (key == 'POST /torrents') {
+      final String magnet = bodies[key]?['magnet'] as String? ?? '';
+      final String hash = magnet.split('btih:').last;
+      req.response.write(
+        jsonEncode(<String, dynamic>{
+          'infoHash': hash,
+          'name': '[Test] Movie 2160p',
+          'fileName': 'movie.mkv',
+          'fileSize': 20000000,
+          'files': <Map<String, dynamic>>[
+            <String, dynamic>{'path': 'movie.mkv', 'length': 20000000},
+          ],
+        }),
+      );
+    } else if (req.uri.path.endsWith('/status')) {
+      req.response.write(jsonEncode(status));
+    } else {
+      req.response.write(jsonEncode(<String, dynamic>{'ok': true}));
+    }
+    await req.response.close();
+  }
+}
+
+
+class _RealHttpOverrides extends HttpOverrides {}

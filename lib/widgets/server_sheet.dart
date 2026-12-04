@@ -6,6 +6,7 @@ import 'package:reicon_flutter/reicon_flutter.dart';
 import '../models.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import 'polish.dart';
 import '../widgets/reicon_icon.dart';
 
 /// "Server for this episode" bottom sheet — Anilili style
@@ -40,6 +41,7 @@ Future<({String server, String subDub, String? debrid})?> showServerSheet({
 }) {
   return showModalBottomSheet<({String server, String subDub, String? debrid})>(
     context: context,
+    sheetAnimationStyle: AppMotion.sheetStyle,
     isScrollControlled: true,
     backgroundColor: const Color(0xFF17171F),
     shape: const RoundedRectangleBorder(
@@ -112,8 +114,7 @@ class ServerSheetBody extends StatefulWidget {
   final String currentServer;
   final String subDub;
   final String? currentDebrid;
-  final void Function(({String server, String subDub, String? debrid}))
-  onPick;
+  final void Function(({String server, String subDub, String? debrid})) onPick;
   final VoidCallback onClose;
   final bool compact;
 
@@ -184,251 +185,246 @@ class _ServerSheetBodyState extends State<ServerSheetBody> {
       children: <Widget>[
         if (!widget.compact) ...<Widget>[
           const SizedBox(height: 8),
-          Center(
-            child: Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: const Color(0xFF3A3A48),
-                borderRadius: BorderRadius.circular(2),
+          const SheetHandle(),
+          const SizedBox(height: 16),
+        ],
+        if (widget.compact) const SizedBox(height: 8),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 20),
+          child: Text(
+            'Server for this episode',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.check_rounded, color: accent, size: 18),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  'Finding sources... ${cards.length} so far',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            children: <Widget>[
+              ReiconIcon(Reicon.outline.bolt, size: 16, color: accent),
+              const SizedBox(width: 6),
+              const Text(
+                'Fast servers usually start quickest',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        // Debrid section (M2): cached-torrent sources, shown only
+        // when the user has saved a key for that service.
+        if (widget.store.torboxApiKey != null ||
+            widget.store.realDebridApiKey != null) ...<Widget>[
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 20),
+            child: Text(
+              'DEBRID — CACHED TORRENTS',
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              children: <Widget>[
+                if (widget.store.torboxApiKey != null)
+                  Expanded(
+                    child: _DebridCard(
+                      name: 'TorBox',
+                      selected: widget.currentDebrid == 'torbox',
+                      accent: accent,
+                      onTap: () => widget.onPick((
+                        server: 'TorBox',
+                        subDub: _filter == 'All' ? widget.subDub : _filter,
+                        debrid: 'torbox',
+                      )),
+                    ),
+                  ),
+                if (widget.store.torboxApiKey != null &&
+                    widget.store.realDebridApiKey != null)
+                  const SizedBox(width: 10),
+                if (widget.store.realDebridApiKey != null)
+                  Expanded(
+                    child: _DebridCard(
+                      name: 'Real-Debrid',
+                      selected: widget.currentDebrid == 'realdebrid',
+                      accent: accent,
+                      onTap: () => widget.onPick((
+                        server: 'Real-Debrid',
+                        subDub: _filter == 'All' ? widget.subDub : _filter,
+                        debrid: 'realdebrid',
+                      )),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 16),
         ],
-        if (widget.compact) const SizedBox(height: 8),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: Text(
-                'Server for this episode',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: <Widget>[
-                  Icon(Icons.check_rounded, color: accent, size: 18),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Finding sources... ${cards.length} so far',
-                    style: TextStyle(
-                      color: accent,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 6),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: <Widget>[
-                  ReiconIcon(Reicon.outline.bolt, size: 16, color: accent),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'Fast servers usually start quickest',
-                    style: TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            // Debrid section (M2): cached-torrent sources, shown only
-            // when the user has saved a key for that service.
-            if (widget.store.torboxApiKey != null ||
-                widget.store.realDebridApiKey != null) ...<Widget>[
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 20),
-                child: Text(
-                  'DEBRID — CACHED TORRENTS',
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Row(
-                  children: <Widget>[
-                    if (widget.store.torboxApiKey != null)
-                      Expanded(
-                        child: _DebridCard(
-                          name: 'TorBox',
-                          selected: widget.currentDebrid == 'torbox',
-                          accent: accent,
-                          onTap: () => widget.onPick((
-                            server: 'TorBox',
-                            subDub: _filter == 'All'
-                                ? widget.subDub
-                                : _filter,
-                            debrid: 'torbox',
-                          )),
-                        ),
-                      ),
-                    if (widget.store.torboxApiKey != null &&
-                        widget.store.realDebridApiKey != null)
-                      const SizedBox(width: 10),
-                    if (widget.store.realDebridApiKey != null)
-                      Expanded(
-                        child: _DebridCard(
-                          name: 'Real-Debrid',
-                          selected: widget.currentDebrid == 'realdebrid',
-                          accent: accent,
-                          onTap: () => widget.onPick((
-                            server: 'Real-Debrid',
-                            subDub: _filter == 'All'
-                                ? widget.subDub
-                                : _filter,
-                            debrid: 'realdebrid',
-                          )),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-            ],
-            // All / Sub / Dub filter pills.
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: <Widget>[
-                  for (final String f in <String>['All', 'Sub', 'Dub'])
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: _Pill(
-                        label: f,
-                        selected: _filter == f,
-                        accent: accent,
-                        onTap: () => setState(() => _filter = f),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: <Widget>[
-                  if (_checking)
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: accent,
-                      ),
-                    )
-                  else
-                    Icon(Icons.check_rounded, color: accent, size: 16),
-                  const SizedBox(width: 6),
-                  Text(
-                    _checking
-                        ? 'Checking servers for languages...'
-                        : 'Servers checked',
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            // Language pills (horizontal scroll).
-            SizedBox(
-              height: 38,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                itemCount: kSheetLanguages.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (BuildContext context, int index) {
-                  final String lang = kSheetLanguages[index];
-                  return _Pill(
-                    label: lang,
-                    selected: _language == lang,
+        // All / Sub / Dub filter pills.
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            children: <Widget>[
+              for (final String f in <String>['All', 'Sub', 'Dub'])
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _Pill(
+                    label: f,
+                    selected: _filter == f,
                     accent: accent,
-                    onTap: () => setState(() => _language = lang),
-                  );
-                },
+                    onTap: () => setState(() => _filter = f),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            children: <Widget>[
+              if (_checking)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: accent,
+                  ),
+                )
+              else
+                Icon(Icons.check_rounded, color: accent, size: 16),
+              const SizedBox(width: 6),
+              Text(
+                _checking
+                    ? 'Checking servers for languages...'
+                    : 'Servers checked',
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
               ),
-            ),
-            const SizedBox(height: 16),
-            // Server cards: 2-column grid in the sheet, single-column
-            // list in the side panel.
-            Expanded(
-              child: cards.isEmpty
-                  ? const Center(
-                      child: Text(
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        // Language pills (horizontal scroll).
+        SizedBox(
+          height: 40,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            itemCount: kSheetLanguages.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (BuildContext context, int index) {
+              final String lang = kSheetLanguages[index];
+              return _Pill(
+                label: lang,
+                selected: _language == lang,
+                accent: accent,
+                onTap: () => setState(() => _language = lang),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 16),
+        // Server cards: 2-column grid in the sheet, single-column
+        // list in the side panel.
+        Expanded(
+          child: cards.isEmpty
+              ? const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.dns_outlined, size: 32, color: Colors.white54),
+                      SizedBox(height: 12),
+                      Text(
                         'No servers for this language yet',
+                        textAlign: TextAlign.center,
                         style: TextStyle(color: Colors.white70, fontSize: 13),
                       ),
-                    )
-                  : widget.compact
-                      ? ListView.separated(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          itemCount: cards.length,
-                          separatorBuilder: (_, _) =>
-                              const SizedBox(height: 10),
-                          itemBuilder: (BuildContext context, int index) {
-                            final ({String server, String variant}) card =
-                                cards[index];
-                            return SizedBox(
-                              height: 64,
-                              child: _ServerCard(
-                                server: card.server,
-                                variant: card.variant,
-                                selected: _isSelected(card),
-                                accent: accent,
-                                onTap: () => widget.onPick((
-                                  server: card.server,
-                                  subDub: card.variant,
-                                  debrid: null,
-                                )),
-                              ),
-                            );
-                          },
-                        )
-                      : GridView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                mainAxisSpacing: 10,
-                                crossAxisSpacing: 10,
-                                childAspectRatio: 2.1,
-                              ),
-                          itemCount: cards.length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final ({String server, String variant}) card =
-                                cards[index];
-                            return _ServerCard(
-                              server: card.server,
-                              variant: card.variant,
-                              selected: _isSelected(card),
-                              accent: accent,
-                              onTap: () => widget.onPick((
-                                server: card.server,
-                                subDub: card.variant,
-                                debrid: null,
-                              )),
-                            );
-                          },
-                        ),
-            ),
-          ],
-        );
+                    ],
+                  ),
+                )
+              : widget.compact
+              ? ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  itemCount: cards.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (BuildContext context, int index) {
+                    final ({String server, String variant}) card = cards[index];
+                    return SizedBox(
+                      height: 64,
+                      child: _ServerCard(
+                        server: card.server,
+                        variant: card.variant,
+                        selected: _isSelected(card),
+                        accent: accent,
+                        onTap: () => widget.onPick((
+                          server: card.server,
+                          subDub: card.variant,
+                          debrid: null,
+                        )),
+                      ),
+                    );
+                  },
+                )
+              : GridView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: 2.1,
+                  ),
+                  itemCount: cards.length,
+                  itemBuilder: (BuildContext context, int index) {
+                    final ({String server, String variant}) card = cards[index];
+                    return _ServerCard(
+                      server: card.server,
+                      variant: card.variant,
+                      selected: _isSelected(card),
+                      accent: accent,
+                      onTap: () => widget.onPick((
+                        server: card.server,
+                        subDub: card.variant,
+                        debrid: null,
+                      )),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
 
     if (widget.compact) return content;
     return SafeArea(
@@ -458,8 +454,10 @@ class _Pill extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+      child: AnimatedContainer(
+        duration: AppMotion.enter,
+        curve: AppMotion.enterCurve,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         decoration: BoxDecoration(
           color: selected ? accent : const Color(0xFF23232F),
           borderRadius: BorderRadius.circular(10),
@@ -498,7 +496,9 @@ class _DebridCard extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
-      child: Container(
+      child: AnimatedContainer(
+        duration: AppMotion.enter,
+        curve: AppMotion.enterCurve,
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
         decoration: BoxDecoration(
           color: selected ? accent : const Color(0xFF23232F),
@@ -581,12 +581,13 @@ class _ServerCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color iconColor =
-        selected ? AppTheme.onAccent(accent) : accent;
+    final Color iconColor = selected ? AppTheme.onAccent(accent) : accent;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
-      child: Container(
+      child: AnimatedContainer(
+        duration: AppMotion.enter,
+        curve: AppMotion.enterCurve,
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
         decoration: BoxDecoration(
           color: selected ? accent : const Color(0xFF23232F),
@@ -605,7 +606,9 @@ class _ServerCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: selected ? AppTheme.onAccent(accent) : Colors.white,
+                      color: selected
+                          ? AppTheme.onAccent(accent)
+                          : Colors.white,
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
@@ -615,8 +618,8 @@ class _ServerCard extends StatelessWidget {
                   Reicon.outline.download,
                   size: 16,
                   color: selected
-                        ? AppTheme.onAccent(accent).withValues(alpha: 0.7)
-                        : Colors.white54,
+                      ? AppTheme.onAccent(accent).withValues(alpha: 0.7)
+                      : Colors.white54,
                 ),
                 if (selected) ...<Widget>[
                   const SizedBox(width: 4),

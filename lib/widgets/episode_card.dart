@@ -4,6 +4,7 @@ import 'package:reicon_flutter/reicon_flutter.dart';
 import '../models.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import 'motion.dart';
 import 'poster.dart';
 import 'reicon_icon.dart';
 
@@ -38,10 +39,12 @@ class EpisodeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color card = isDark ? AppTheme.cardDark : AppTheme.cardLight;
-    final Color primaryText =
-        isDark ? AppTheme.textPrimaryDark : AppTheme.textPrimaryLight;
-    final Color secondaryText =
-        isDark ? AppTheme.textSecondaryDark : AppTheme.textSecondaryLight;
+    final Color primaryText = isDark
+        ? AppTheme.textPrimaryDark
+        : AppTheme.textPrimaryLight;
+    final Color secondaryText = isDark
+        ? AppTheme.textSecondaryDark
+        : AppTheme.textSecondaryLight;
     final Color accent = Theme.of(context).colorScheme.primary;
     final String key = '${anime.id}:${episode.number}';
     final String? status = store.downloadStatus[key];
@@ -51,195 +54,224 @@ class EpisodeCard extends StatelessWidget {
     final bool completed = store.isEpisodeCompleted(anime, episode);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          decoration: BoxDecoration(
-            color: card,
+      child: RepaintBoundary(
+        child: PressScale(
+          scale: 0.99,
+          child: InkWell(
+            onTap: onTap,
             borderRadius: BorderRadius.circular(12),
-            border: selected ? Border.all(color: accent, width: 1.5) : null,
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            child: Container(
+              decoration: BoxDecoration(
+                color: card,
+                borderRadius: BorderRadius.circular(12),
+                border: selected ? Border.all(color: accent, width: 1.5) : null,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    SizedBox(
-                      width: 104,
-                      height: 82,
-                      child: Stack(
-                        children: <Widget>[
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: SizedBox(
-                              width: 104,
-                              height: 82,
-                              // 0.2.9: per-episode thumbnail from
-                              // AniList streamingEpisodes. The
-                              // poster stays underneath — while the
-                              // thumbnail loads (or if it fails),
-                              // the poster shows, never a blank tile.
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: <Widget>[
-                                  PosterArt(
-                                    anime: anime,
-                                    showTitle: false,
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 104,
+                          height: 82,
+                          child: Stack(
+                            children: <Widget>[
+                              ClipRRect(
+                                borderRadius: const BorderRadius.horizontal(
+                                  left: Radius.circular(12),
+                                ),
+                                child: SizedBox(
+                                  width: 104,
+                                  height: 82,
+                                  // 0.2.9: per-episode thumbnail from
+                                  // AniList streamingEpisodes. The
+                                  // poster stays underneath — while the
+                                  // thumbnail loads (or if it fails),
+                                  // the poster shows, never a blank tile.
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: <Widget>[
+                                      PosterArt(anime: anime, showTitle: false),
+                                      if (episode.thumbnailUrl != null)
+                                        Image.network(
+                                          episode.thumbnailUrl!,
+                                          fit: BoxFit.cover,
+                                          // 104x82 thumb: decode ~312px
+                                          // wide (3x), not full still.
+                                          cacheWidth: 312,
+                                          gaplessPlayback: true,
+                                          frameBuilder:
+                                              (
+                                                BuildContext context,
+                                                Widget child,
+                                                int? frame,
+                                                bool wasSynchronouslyLoaded,
+                                              ) {
+                                                if (wasSynchronouslyLoaded) {
+                                                  return child;
+                                                }
+                                                return AnimatedOpacity(
+                                                  opacity: frame == null
+                                                      ? 0
+                                                      : 1,
+                                                  duration: AppMotion.enter,
+                                                  curve: AppMotion.enterCurve,
+                                                  child: child,
+                                                );
+                                              },
+                                          loadingBuilder:
+                                              (
+                                                BuildContext context,
+                                                Widget child,
+                                                ImageChunkEvent? progress,
+                                              ) {
+                                                if (progress == null) {
+                                                  return child;
+                                                }
+                                                return const SizedBox.shrink();
+                                              },
+                                          errorBuilder:
+                                              (
+                                                BuildContext context,
+                                                Object error,
+                                                StackTrace? stackTrace,
+                                              ) {
+                                                return const SizedBox.shrink();
+                                              },
+                                        ),
+                                    ],
                                   ),
-                                  if (episode.thumbnailUrl != null)
-                                    Image.network(
-                                      episode.thumbnailUrl!,
-                                      fit: BoxFit.cover,
-                                      loadingBuilder:
-                                          (
-                                            BuildContext context,
-                                            Widget child,
-                                            ImageChunkEvent? progress,
-                                          ) {
-                                            if (progress == null) {
-                                              return child;
-                                            }
-                                            return const SizedBox.shrink();
-                                          },
-                                      errorBuilder:
-                                          (
-                                            BuildContext context,
-                                            Object error,
-                                            StackTrace? stackTrace,
-                                          ) {
-                                            return const SizedBox.shrink();
-                                          },
+                                ),
+                              ),
+                              Positioned(
+                                left: 6,
+                                bottom: 6,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.65),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    'EP ${episode.number}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
                                     ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            left: 6,
-                            bottom: 6,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.65),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                'EP ${episode.number}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
-                          if (completed)
-                            Positioned(
-                              top: 6,
-                              right: 6,
-                              child: Container(
-                                width: 20,
-                                height: 20,
-                                decoration: BoxDecoration(
-                                  color: accent,
-                                  shape: BoxShape.circle,
+                              if (completed)
+                                Positioned(
+                                  top: 6,
+                                  right: 6,
+                                  child: Container(
+                                    width: 20,
+                                    height: 20,
+                                    decoration: BoxDecoration(
+                                      color: accent,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(
+                                      Icons.check_rounded,
+                                      size: 13,
+                                      color: AppTheme.onAccent(accent),
+                                    ),
+                                  ),
                                 ),
-                                child: const Icon(
-                                  Icons.check_rounded,
-                                  size: 13,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              episode.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: primaryText,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            // 0.2.31: no fake synopsis — when Kitsu has
-                            // none, the slot is hidden, not blank.
-                            if (episode.synopsis.isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 4),
-                              Text(
-                                episode.synopsis,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: secondaryText,
-                                  fontSize: 12,
-                                  height: 1.35,
-                                ),
-                              ),
                             ],
-                            const SizedBox(height: 6),
-                            Row(
+                          ),
+                        ),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Icon(
-                                  Icons.closed_caption_rounded,
-                                  size: 18,
-                                  color: secondaryText,
+                                Text(
+                                  episode.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: primaryText,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
-                                const Spacer(),
-                                // 0.2.31: no fake air date either.
-                                if (episode.airDate.isNotEmpty) ...<Widget>[
+                                // 0.2.31: no fake synopsis — when Kitsu has
+                                // none, the slot is hidden, not blank.
+                                if (episode.synopsis.isNotEmpty) ...<Widget>[
+                                  const SizedBox(height: 4),
                                   Text(
-                                    episode.airDate,
+                                    episode.synopsis,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       color: secondaryText,
                                       fontSize: 12,
+                                      height: 1.35,
                                     ),
                                   ),
-                                  const SizedBox(width: 2),
                                 ],
-                                if (onToggleDownload != null)
-                                  EpisodeDownloadButton(
-                                    status: status,
-                                    progress: progress,
-                                    accent: accent,
-                                    onTap: onToggleDownload!,
-                                  ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.closed_caption_rounded,
+                                      size: 18,
+                                      color: secondaryText,
+                                    ),
+                                    const Spacer(),
+                                    // 0.2.31: no fake air date either.
+                                    if (episode.airDate.isNotEmpty) ...<Widget>[
+                                      Text(
+                                        episode.airDate,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: secondaryText,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                    ],
+                                    if (onToggleDownload != null)
+                                      EpisodeDownloadButton(
+                                        status: status,
+                                        progress: progress,
+                                        accent: accent,
+                                        onTap: onToggleDownload!,
+                                      ),
+                                  ],
+                                ),
                               ],
                             ),
-                          ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    // 0.2.5: thin accent progress bar along the card's
+                    // bottom edge (full when completed). Unwatched = none.
+                    if (watchProgress > 0)
+                      SizedBox(
+                        height: 4,
+                        child: LinearProgressIndicator(
+                          value: watchProgress,
+                          backgroundColor: Colors.transparent,
+                          color: accent,
                         ),
                       ),
-                    ),
                   ],
                 ),
-                // 0.2.5: thin accent progress bar along the card's
-                // bottom edge (full when completed). Unwatched = none.
-                if (watchProgress > 0)
-                  SizedBox(
-                    height: 3,
-                    child: LinearProgressIndicator(
-                      value: watchProgress,
-                      backgroundColor: Colors.transparent,
-                      color: accent,
-                    ),
-                  ),
-              ],
+              ),
             ),
           ),
         ),
@@ -295,7 +327,7 @@ class EpisodeDownloadButton extends StatelessWidget {
       onPressed: onTap,
       icon: child,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
     );
   }
 }

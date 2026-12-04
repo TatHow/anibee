@@ -1,8 +1,10 @@
 import 'dart:io';
 
 import 'package:anibee/models.dart';
+import 'package:anibee/services/anilist_service.dart' show SeasonInfo;
 import 'package:anibee/services/torrent_search.dart';
 import 'package:anibee/services/torrent_service.dart';
+import 'package:anibee/theme.dart';
 import 'package:anibee/widgets/torrent_section.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -90,38 +92,67 @@ void main() {
     WidgetTester tester, {
     required TorrentSearchService search,
     List<TorrentResult>? tapped,
+    Anime anime = frieren,
+    int initialEpisode = 7,
+    List<SeasonInfo> seasons = const <SeasonInfo>[],
+    bool selectingSeason = false,
+    Future<void> Function(SeasonInfo season)? onSelectSeason,
+    bool settle = true,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
             child: TorrentSection(
-              anime: frieren,
-              initialEpisode: 7,
+              anime: anime,
+              initialEpisode: initialEpisode,
               search: search,
               torrents: torrents,
               onPlayTorrent: (TorrentResult r, int? ep) async {
                 tapped?.add(r);
               },
+              seasons: seasons,
+              selectingSeason: selectingSeason,
+              onSelectSeason: onSelectSeason,
             ),
           ),
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      // The selecting-season spinner animates forever, so
+      // pumpAndSettle would time out.
+      await tester.pump();
+      await tester.pump();
+    }
   }
 
   testWidgets('rows show source, title, quality, seeders and size',
       (WidgetTester tester) async {
     await pumpSection(tester, search: searchWith(episodeXml));
 
-    // Episode boxes (0.2.38): EP 1..EP n grid on the tab; torrent
-    // rows live in the popup, not below the boxes.
+    // Episode boxes: plain-number grid on the tab (0.2.39,
+    // mirroring Online — no more 'EP n' cell labels, no hint
+    // line); torrent rows live in the popup, not below the boxes.
+    // Frieren has 28 episodes (> 24 = long, like Online), so the
+    // range box + Find number row shows; no seasons were passed,
+    // so no SEASON pills.
     expect(find.text('EPISODES'), findsOneWidget);
-    expect(find.text('EP 1'), findsOneWidget);
-    expect(find.text('EP 7'), findsOneWidget);
+    expect(find.text('28 Episodes'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('7'), findsOneWidget);
+    expect(find.text('EP 7'), findsNothing);
+    expect(
+      find.text('Episode pe tap karo — torrent links popup mein dikhenge'),
+      findsNothing,
+    );
+    expect(find.text('001-028'), findsOneWidget);
+    expect(find.text('Find number'), findsOneWidget);
+    expect(find.text('SEASON'), findsNothing);
     expect(find.text('[Erai-raws] Frieren - 07 [2160p]'), findsNothing);
-    await tester.tap(find.text('EP 7'));
+    await tester.tap(find.text('7'));
     await tester.pumpAndSettle();
     expect(find.text('EP 7 · Torrent links'), findsOneWidget);
     // 4K first (12 seeders) above 1080p (42 seeders).
@@ -146,7 +177,7 @@ void main() {
       tapped: tapped,
     );
 
-    await tester.tap(find.text('EP 7'));
+    await tester.tap(find.text('7'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('[Erai-raws] Frieren - 07 [2160p]'));
     await tester.pumpAndSettle();
@@ -159,7 +190,7 @@ void main() {
 
   testWidgets('dead toggle reveals 0-seeder results', (WidgetTester tester) async {
     await pumpSection(tester, search: searchWith(episodeXml));
-    await tester.tap(find.text('EP 7'));
+    await tester.tap(find.text('7'));
     await tester.pumpAndSettle();
 
     expect(find.text('720p'), findsNothing);
@@ -169,11 +200,11 @@ void main() {
     expect(find.text('Nyaa · 0 seeders · 800 MiB'), findsOneWidget);
   });
 
-  testWidgets('tapping EP 8 box opens popup with honest empty state',
+  testWidgets('tapping episode 8 box opens popup with honest empty state',
       (WidgetTester tester) async {
     await pumpSection(tester, search: searchWith(episodeXml));
 
-    await tester.tap(find.text('EP 8'));
+    await tester.tap(find.text('8'));
     await tester.pumpAndSettle();
     expect(find.text('EP 8 · Torrent links'), findsOneWidget);
     // EP 8 has no releases in the canned feed.
@@ -190,7 +221,7 @@ void main() {
       }),
     );
     await pumpSection(tester, search: search);
-    await tester.tap(find.text('EP 7'));
+    await tester.tap(find.text('7'));
     await tester.pumpAndSettle();
 
     // Both sources failed — the honest both-down message, not a
@@ -239,6 +270,12 @@ void main() {
               search: searchWith(movieXml),
               torrents: torrents,
               onPlayTorrent: (TorrentResult r, int? ep) async {},
+              // Even with a season chain handed in, a movie shows
+              // no season pills and no episode controls (0.2.39).
+              seasons: const <SeasonInfo>[
+                SeasonInfo(id: 1, title: 'S1', format: 'MOVIE', episodes: 1),
+                SeasonInfo(id: 2, title: 'S2', format: 'MOVIE', episodes: 1),
+              ],
             ),
           ),
         ),
@@ -249,10 +286,205 @@ void main() {
     expect(find.text('TORRENTS'), findsOneWidget);
     expect(find.text('EPISODES'), findsNothing);
     expect(find.textContaining('EP '), findsNothing);
+    expect(find.text('SEASON'), findsNothing);
+    expect(find.text('Season 1'), findsNothing);
+    expect(find.text('Find number'), findsNothing);
     await tester.tap(find.text('Find torrent links'));
     await tester.pumpAndSettle();
     expect(find.text('Torrent links'), findsOneWidget);
     expect(find.text('4K'), findsOneWidget);
     expect(find.text('Nyaa · 120 seeders · 15.2 GiB'), findsOneWidget);
+  });
+
+  /// 0.2.39: Torrent tab mirrors Online — SEASON pills above
+  /// EPISODES, same rule as Online (only when seasons.length > 1),
+  /// tap reports the season to Detail, selecting shows the
+  /// spinner beside the label.
+  testWidgets('season pills render and tap calls onSelectSeason',
+      (WidgetTester tester) async {
+    const List<SeasonInfo> seasons = <SeasonInfo>[
+      SeasonInfo(id: 101, title: 'Frieren', format: 'TV', episodes: 28),
+      SeasonInfo(id: 102, title: 'Frieren S2', format: 'TV', episodes: 12),
+      SeasonInfo(id: 103, title: 'Frieren S3', format: 'TV', episodes: 12),
+    ];
+    const Anime season2 = Anime(
+      id: 'anilist-102',
+      title: 'Frieren',
+      rating: 4.5,
+      year: 2026,
+      episodeCount: 28,
+      genres: <String>['Adventure'],
+      synopsis: 'Season two.',
+      gradient: <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+      anilistId: 102,
+      seasonNumber: 2,
+    );
+
+    // A single season: no pills (same rule as Online).
+    await pumpSection(
+      tester,
+      search: searchWith(episodeXml),
+      anime: season2,
+      seasons: seasons.sublist(0, 1),
+    );
+    expect(find.text('SEASON'), findsNothing);
+    expect(find.text('Season 1'), findsNothing);
+
+    SeasonInfo? picked;
+    await pumpSection(
+      tester,
+      search: searchWith(episodeXml),
+      anime: season2,
+      seasons: seasons,
+      selectingSeason: true,
+      onSelectSeason: (SeasonInfo s) async => picked = s,
+      settle: false,
+    );
+    expect(find.text('SEASON'), findsOneWidget);
+    expect(find.text('Season 1'), findsOneWidget);
+    expect(find.text('Season 2'), findsOneWidget);
+    expect(find.text('Season 3'), findsOneWidget);
+    // Selecting spinner beside the SEASON label.
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    // Season 2 is the current entry: accent-filled pill with
+    // onAccent text (the orange-accent contrast fix must hold).
+    final BuildContext context = tester.element(find.text('Season 2'));
+    final Color accent = Theme.of(context).colorScheme.primary;
+    final Text season2Text = tester.widget<Text>(find.text('Season 2'));
+    expect(season2Text.style?.color, AppTheme.onAccent(accent));
+    final Container season2Pill = tester.widget<Container>(
+      find.ancestor(of: find.text('Season 2'), matching: find.byType(Container)),
+    );
+    expect((season2Pill.decoration as BoxDecoration).color, accent);
+
+    await tester.tap(find.text('Season 3'));
+    await tester.pump();
+    expect(picked?.id, 103);
+  });
+
+  /// 0.2.39: long anime (> 24) gets Online's grid-controls row
+  /// minus Sub/Dub — range box + Find number. Find jumps the
+  /// range and selects the episode (Online `_findEpisode`
+  /// semantics: invalid input is a no-op, and it never opens the
+  /// popup by itself).
+  testWidgets('Find number jumps range and selects; invalid is a no-op',
+      (WidgetTester tester) async {
+    const Anime longAnime = Anime(
+      id: 'long-anime',
+      title: 'Long Anime',
+      rating: 4.0,
+      year: 2020,
+      episodeCount: 250,
+      genres: <String>['Action'],
+      synopsis: 'Very long.',
+      gradient: <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+    );
+    await pumpSection(
+      tester,
+      search: searchWith(episodeXml),
+      anime: longAnime,
+      initialEpisode: 1,
+    );
+
+    expect(find.text('250 Episodes'), findsOneWidget);
+    expect(find.text('001-100'), findsOneWidget);
+    expect(find.text('Find number'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('150'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), '150');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+
+    // Range jumped, episode 150 now visible + selected
+    // (accent-filled, onAccent text), popup NOT opened. Cell
+    // finders are scoped to the grid: the Find field itself also
+    // shows the typed '150'.
+    final Finder cell150 = find.descendant(
+      of: find.byType(GridView),
+      matching: find.text('150'),
+    );
+    expect(find.text('101-200'), findsOneWidget);
+    expect(cell150, findsOneWidget);
+    expect(find.textContaining('Torrent links'), findsNothing);
+    final BuildContext context = tester.element(cell150);
+    final Color accent = Theme.of(context).colorScheme.primary;
+    final Container cell = tester.widget<Container>(
+      find.ancestor(of: cell150, matching: find.byType(Container)),
+    );
+    expect((cell.decoration as BoxDecoration).color, accent);
+    final Text cellText = tester.widget<Text>(cell150);
+    expect(cellText.style?.color, AppTheme.onAccent(accent));
+
+    // Invalid numbers change nothing.
+    await tester.enterText(find.byType(TextField), '999');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('101-200'), findsOneWidget);
+    expect(cell150, findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '0');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('101-200'), findsOneWidget);
+    expect(cell150, findsOneWidget);
+  });
+
+  /// 0.2.39: with multiple ranges the range box opens the same
+  /// premium picker sheet as Online; picking a range pages the
+  /// grid. Short anime (<= 24, Online shows cards there) gets no
+  /// controls row — just the plain-number grid.
+  testWidgets('range box opens picker sheet; short anime has no controls',
+      (WidgetTester tester) async {
+    const Anime longAnime = Anime(
+      id: 'long-anime',
+      title: 'Long Anime',
+      rating: 4.0,
+      year: 2020,
+      episodeCount: 250,
+      genres: <String>['Action'],
+      synopsis: 'Very long.',
+      gradient: <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+    );
+    await pumpSection(
+      tester,
+      search: searchWith(episodeXml),
+      anime: longAnime,
+      initialEpisode: 1,
+    );
+
+    await tester.tap(find.text('001-100'));
+    await tester.pumpAndSettle();
+    expect(find.text('Episode range'), findsOneWidget);
+    expect(find.text('101-200'), findsOneWidget);
+    expect(find.text('201-250'), findsOneWidget);
+
+    await tester.tap(find.text('201-250'));
+    await tester.pumpAndSettle();
+    expect(find.text('Episode range'), findsNothing);
+    expect(find.text('201-250'), findsOneWidget);
+    expect(find.text('250'), findsOneWidget);
+    expect(find.text('1'), findsNothing);
+
+    const Anime shortAnime = Anime(
+      id: 'short-anime',
+      title: 'Short Anime',
+      rating: 4.0,
+      year: 2020,
+      episodeCount: 12,
+      genres: <String>['Action'],
+      synopsis: 'Short.',
+      gradient: <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+    );
+    await pumpSection(
+      tester,
+      search: searchWith(episodeXml),
+      anime: shortAnime,
+      initialEpisode: 1,
+    );
+    expect(find.text('12 Episodes'), findsOneWidget);
+    expect(find.text('Find number'), findsNothing);
+    expect(find.text('001-012'), findsNothing);
+    expect(find.text('12'), findsOneWidget);
   });
 }

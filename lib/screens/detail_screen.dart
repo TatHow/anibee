@@ -1,6 +1,10 @@
 import 'dart:async';
 
+import '../widgets/motion.dart';
+import '../widgets/polish.dart';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:reicon_flutter/reicon_flutter.dart';
 
 import '../models.dart';
@@ -368,7 +372,7 @@ class _DetailScreenState extends State<DetailScreen> {
         if (dialogOpen && mounted) Navigator.of(context).pop();
       }),
     );
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext context) {
@@ -390,7 +394,13 @@ class _DetailScreenState extends State<DetailScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                     const SizedBox(width: 12),
-                    Expanded(child: Text(value)),
+                    Expanded(
+                      child: Text(
+                        value,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 );
               },
@@ -416,7 +426,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
   /// Real-stream error dialog: Retry / Close. Never a blank player.
   Future<void> _showResolveError(String message, Episode episode) async {
-    final String? choice = await showDialog<String>(
+    final String? choice = await showAppDialog<String>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Couldn\'t load episode'),
@@ -655,7 +665,7 @@ class _DetailScreenState extends State<DetailScreen> {
         if (dialogOpen && mounted) Navigator.of(context).pop();
       }),
     );
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext context) {
@@ -679,7 +689,13 @@ class _DetailScreenState extends State<DetailScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                     const SizedBox(width: 12),
-                    Expanded(child: Text(value)),
+                    Expanded(
+                      child: Text(
+                        value,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 );
               },
@@ -846,6 +862,7 @@ class _DetailScreenState extends State<DetailScreen> {
     if (picked == null) return;
     if (picked.isEmpty) {
       _store.setListStatus(_anime, null);
+      unawaited(_services.pushListRemoval(store: _store, anime: _anime));
     } else {
       _store.setListStatus(_anime, picked);
       unawaited(
@@ -898,538 +915,599 @@ class _DetailScreenState extends State<DetailScreen> {
         : AppTheme.textSecondaryLight;
 
     return Scaffold(
-      body: ListenableBuilder(
-        listenable: _store,
-        builder: (BuildContext context, Widget? _) {
-          final bool saved = _store.isSaved(_anime);
-          // 0.2.18: pinned header REVERTED — the whole page scrolls
-          // again (0.2.16 behavior): banner/title/PLAY/synopsis/
-          // server picker scroll away with the episode list.
-          return ListView(
-            padding: const EdgeInsets.only(bottom: 110),
-            children: <Widget>[
-              _PosterHero(
-                anime: _anime,
-                onBack: () => Navigator.of(context).pop(),
-                onToggleSaved: () => _store.toggleSaved(_anime),
-                saved: saved,
+      // 0.2.39 jank: NO whole-page ListenableBuilder on the store —
+      // every download-progress tick (~400 ms) rebuilt the banner,
+      // synopsis and episode grid. Only the three store-driven
+      // spots listen now: hero bookmark, My List status, episode
+      // section (download/watched state).
+      body: ListView(
+        scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+        padding: const EdgeInsets.only(bottom: 110),
+        children: <Widget>[
+          ListenableBuilder(
+            listenable: _store,
+            builder: (BuildContext context, Widget? _) => _PosterHero(
+              anime: _anime,
+              onBack: () => Navigator.of(context).pop(),
+              onToggleSaved: () => _store.toggleSaved(_anime),
+              saved: _store.isSaved(_anime),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Text(
+              _anime.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: primaryText,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Text(
-                  _anime.title,
-                  style: TextStyle(
-                    color: primaryText,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w900,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Row(
+              children: <Widget>[
+                Row(
+                  children: List<Widget>.generate(
+                    5,
+                    (int i) => Icon(
+                      Icons.star_rounded,
+                      size: 18,
+                      color: i < 4
+                          ? const Color(0xFFFFC531)
+                          : (isDark ? AppTheme.trackDark : AppTheme.trackLight),
+                    ),
                   ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Row(
-                  children: <Widget>[
-                    Row(
-                      children: List<Widget>.generate(
-                        5,
-                        (int i) => Icon(
-                          Icons.star_rounded,
-                          size: 18,
-                          color: i < 4
-                              ? const Color(0xFFFFC531)
-                              : const Color(0xFF3A3A48),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    // 0.2.17: the meta text is NOT fixed-width — on a
-                    // narrow screen (and in the wide test font) the
-                    // bare Text overflowed the row. Ellipsize it.
-                    Flexible(
-                      child: Text(
-                        '${_anime.rating} • ${_anime.year} • '
-                        '${_anime.episodeCount} eps • TV-13',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: secondaryText, fontSize: 12),
-                      ),
-                    ),
-                  ],
+                const SizedBox(width: 8),
+                // 0.2.17: the meta text is NOT fixed-width — on a
+                // narrow screen (and in the wide test font) the
+                // bare Text overflowed the row. Ellipsize it.
+                Flexible(
+                  child: Text(
+                    '${_anime.rating} • ${_anime.year} • '
+                    '${_anime.episodeCount} eps • TV-13',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: secondaryText, fontSize: 12),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-                child: Row(
-                  children: <Widget>[
-                    // PLAY first (leftmost), same height as the genre
-                    // pills — compact, fits the row. Hidden while no
-                    // episodes exist (0.2.13: an unreleased season
-                    // must not offer a PLAY that opens nothing).
-                    if (_episodes.isNotEmpty)
-                      InkWell(
-                        onTap: () => _openFullPlayer(),
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: accent,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(
-                                Icons.play_arrow_rounded,
-                                size: 16,
-                                color: AppTheme.onAccent(accent),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'PLAY',
-                                style: TextStyle(
-                                  color: AppTheme.onAccent(accent),
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Row(
+              children: <Widget>[
+                // PLAY first (leftmost), same height as the genre
+                // pills — compact, fits the row. Hidden while no
+                // episodes exist (0.2.13: an unreleased season
+                // must not offer a PLAY that opens nothing).
+                if (_episodes.isNotEmpty)
+                  InkWell(
+                    onTap: () => _openFullPlayer(),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
                       ),
-                    if (_episodes.isNotEmpty) const SizedBox(width: 8),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: <Widget>[
-                            ..._anime.genres.map(
-                              (String g) => Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isDark
-                                        ? AppTheme.cardDark
-                                        : AppTheme.cardLight,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Text(
-                                    g,
-                                    style: TextStyle(
-                                      color: primaryText,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            Icons.play_arrow_rounded,
+                            size: 18,
+                            color: AppTheme.onAccent(accent),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'PLAY',
+                            style: TextStyle(
+                              color: AppTheme.onAccent(accent),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (_episodes.isNotEmpty) const SizedBox(width: 8),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        ..._anime.genres.map(
+                          (String g) => Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? AppTheme.cardDark
+                                    : AppTheme.cardLight,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                g,
+                                style: TextStyle(
+                                  color: primaryText,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              // MY LIST — Collection status picker (Watching / Finished /
-              // To Be Watched). Bookmarking also lands here (To Be Watched).
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: InkWell(
-                  onTap: _pickListStatus,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(Icons.bookmark_rounded, color: accent, size: 20),
-                        const SizedBox(width: 12),
-                        Text(
-                          'My List',
-                          style: TextStyle(
-                            color: primaryText,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14,
                           ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          _statusLabel(_store.statusOf(_anime)),
-                          style: TextStyle(color: secondaryText, fontSize: 13),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          color: secondaryText,
-                          size: 20,
                         ),
                       ],
                     ),
                   ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Text(
-                  'SYNOPSIS',
-                  style: TextStyle(
-                    color: secondaryText,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.5,
-                  ),
+              ],
+            ),
+          ),
+          // MY LIST — Collection status picker (Watching / Finished /
+          // To Be Watched). Bookmarking also lands here (To Be Watched).
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: InkWell(
+              onTap: _pickListStatus,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.bookmark_rounded, color: accent, size: 20),
+                    const SizedBox(width: 12),
+                    Text(
+                      'My List',
+                      style: TextStyle(
+                        color: primaryText,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ListenableBuilder(
+                        listenable: _store,
+                        builder: (BuildContext context, Widget? _) => Text(
+                          _statusLabel(_store.statusOf(_anime)),
+                          textAlign: TextAlign.end,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: secondaryText, fontSize: 13),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: secondaryText,
+                      size: 20,
+                    ),
+                  ],
                 ),
               ),
-              // 0.2.35: collapsed to ~3 lines by default with a
-              // "More" tap to expand (and "Less" to collapse) — the
-              // full text used to fill the whole screen.
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _ExpandableSynopsis(
-                  text: _anime.synopsis,
-                  textStyle: TextStyle(
-                    color: primaryText,
-                    fontSize: 14,
-                    height: 1.5,
-                  ),
-                  accent: accent,
-                ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Text(
+              'SYNOPSIS',
+              style: TextStyle(
+                color: secondaryText,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.5,
               ),
-              // Two-tab layout (0.2.37, design approved): Online
-              // Streaming | Torrent Stream, side by side below the
-              // synopsis. Banner/title/PLAY/genres/synopsis stay
-              // fixed above; only the tab content swaps.
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      for (int tab = 0; tab < 2; tab++)
-                        Expanded(
-                          child: InkWell(
-                            onTap: () => setState(() => _detailTab = tab),
+            ),
+          ),
+          // 0.2.35: collapsed to ~3 lines by default with a
+          // "More" tap to expand (and "Less" to collapse) — the
+          // full text used to fill the whole screen.
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: _ExpandableSynopsis(
+              text: _anime.synopsis,
+              textStyle: TextStyle(
+                color: primaryText,
+                fontSize: 14,
+                height: 1.5,
+              ),
+              accent: accent,
+            ),
+          ),
+          // Two-tab layout (0.2.37, design approved): Online
+          // Streaming | Torrent Stream, side by side below the
+          // synopsis. Banner/title/PLAY/genres/synopsis stay
+          // fixed above; only the tab content swaps.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: isDark ? AppTheme.cardDark : AppTheme.cardLight,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: <Widget>[
+                  for (int tab = 0; tab < 2; tab++)
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() => _detailTab = tab),
+                        borderRadius: BorderRadius.circular(11),
+                        child: AnimatedContainer(
+                          duration: AppMotion.enter,
+                          curve: AppMotion.enterCurve,
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          decoration: BoxDecoration(
+                            color: _detailTab == tab
+                                ? accent
+                                : Colors.transparent,
                             borderRadius: BorderRadius.circular(11),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              decoration: BoxDecoration(
-                                color: _detailTab == tab
-                                    ? accent
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                              child: Text(
-                                tab == 0
-                                    ? 'Online Streaming'
-                                    : 'Torrent Stream',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: _detailTab == tab
-                                      ? AppTheme.onAccent(accent)
-                                      : secondaryText,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
+                          ),
+                          child: Text(
+                            tab == 0 ? 'Online Streaming' : 'Torrent Stream',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: _detailTab == tab
+                                  ? AppTheme.onAccent(accent)
+                                  : secondaryText,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
                         ),
-                    ],
-                  ),
-                ),
+                      ),
+                    ),
+                ],
               ),
-              if (_detailTab == 0) ...<Widget>[
-                // Server row (Anilili style, above the episodes list):
-                // compact dropdown + SUB/DUB pill + connection status.
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
-                  child: Row(
+            ),
+          ),
+          // Tab body crossfade (Online <-> Torrent): same
+          // FadeSwap language as Home grid / season swap.
+          FadeSwap(
+            child: (_detailTab == 0
+                ? Column(
+                    key: const ValueKey<String>('online-tab'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      InkWell(
-                        onTap: _showServerSheet,
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? AppTheme.cardDark
-                                : AppTheme.cardLight,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              ReiconIcon(
-                                Reicon.outline.download,
-                                size: 18,
-                                color: accent,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                _store.preferredServer,
-                                style: TextStyle(
-                                  color: primaryText,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              ReiconIcon(
-                                Reicon.outline.chevronDown,
-                                size: 16,
-                                color: secondaryText,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? AppTheme.cardDark
-                              : AppTheme.cardLight,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                      // Server row (Anilili style, above the episodes list):
+                      // compact dropdown + SUB/DUB pill + connection status.
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
                         child: Row(
-                          mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            for (final String v in <String>['Sub', 'Dub'])
-                              InkWell(
-                                onTap: () => setState(() => _subDub = v),
-                                borderRadius: BorderRadius.circular(10),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: _subDub == v
-                                        ? accent
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Text(
-                                    v.toUpperCase(),
-                                    style: TextStyle(
-                                      color: _subDub == v
-                                          ? AppTheme.onAccent(accent)
-                                          : secondaryText,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
+                            InkWell(
+                              onTap: _showServerSheet,
+                              borderRadius: BorderRadius.circular(12),
+                              child: Container(
+                                height: 40,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
                                 ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _connecting
-                            ? Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? AppTheme.cardDark
+                                      : AppTheme.cardLight,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    ReiconIcon(
+                                      Reicon.outline.download,
+                                      size: 18,
                                       color: accent,
                                     ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      'Reconnecting ${_store.preferredServer}...',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      _store.preferredServer,
                                       style: TextStyle(
-                                        color: secondaryText,
-                                        fontSize: 12,
+                                        color: primaryText,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
                                       ),
                                     ),
-                                  ),
-                                ],
-                              )
-                            : Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Icon(
-                                    Icons.check_circle_rounded,
-                                    size: 16,
-                                    color: AppTheme.success,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  // 0.2.17: same as the Reconnecting
-                                  // branch above — the bare Text
-                                  // overflowed the row on narrow
-                                  // screens (wide test font).
-                                  Flexible(
-                                    child: Text(
-                                      'Connected',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: secondaryText,
-                                        fontSize: 12,
-                                      ),
+                                    const SizedBox(width: 6),
+                                    ReiconIcon(
+                                      Reicon.outline.chevronDown,
+                                      size: 16,
+                                      color: secondaryText,
                                     ),
-                                  ),
-                                ],
-                              ),
-                      ),
-                    ],
-                  ),
-                ),
-                // Season selector (0.2.8): only when the anime has
-                // more than one season (AniList SEQUEL/PREQUEL chain).
-                // Switching loads that season's own entry and its
-                // episodes through the existing path.
-                if (_seasons.length > 1)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Text(
-                              'SEASON',
-                              style: TextStyle(
-                                color: secondaryText,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                            if (_selectingSeason) ...<Widget>[
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 12,
-                                height: 12,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: accent,
+                                  ],
                                 ),
                               ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: <Widget>[
-                              for (int i = 0; i < _seasons.length; i++)
-                                Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: InkWell(
-                                    onTap: () => _selectSeason(_seasons[i]),
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 9,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color:
-                                            _seasons[i].id == _anime.anilistId
-                                            ? accent
-                                            : (isDark
-                                                  ? AppTheme.cardDark
-                                                  : AppTheme.cardLight),
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Text(
-                                        'Season ${i + 1}',
-                                        style: TextStyle(
-                                          color:
-                                              _seasons[i].id == _anime.anilistId
-                                              ? AppTheme.onAccent(accent)
-                                              : primaryText,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w800,
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? AppTheme.cardDark
+                                    : AppTheme.cardLight,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  for (final String v in <String>['Sub', 'Dub'])
+                                    InkWell(
+                                      onTap: () => setState(() => _subDub = v),
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: AnimatedContainer(
+                                        duration: AppMotion.enter,
+                                        curve: AppMotion.enterCurve,
+                                        height: 40,
+                                        alignment: Alignment.center,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: _subDub == v
+                                              ? accent
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          v.toUpperCase(),
+                                          style: TextStyle(
+                                            color: _subDub == v
+                                                ? AppTheme.onAccent(accent)
+                                                : secondaryText,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w800,
+                                          ),
                                         ),
                                       ),
                                     ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _connecting
+                                  ? Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: accent,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            'Reconnecting ${_store.preferredServer}...',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: secondaryText,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        Icon(
+                                          Icons.check_circle_rounded,
+                                          size: 16,
+                                          color: AppTheme.success,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        // 0.2.17: same as the Reconnecting
+                                        // branch above — the bare Text
+                                        // overflowed the row on narrow
+                                        // screens (wide test font).
+                                        Flexible(
+                                          child: Text(
+                                            'Connected',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: secondaryText,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      // Season selector (0.2.8): only when the anime has
+                      // more than one season (AniList SEQUEL/PREQUEL chain).
+                      // Switching loads that season's own entry and its
+                      // episodes through the existing path.
+                      if (_seasons.length > 1)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                children: <Widget>[
+                                  Text(
+                                    'SEASON',
+                                    style: TextStyle(
+                                      color: secondaryText,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: 0.5,
+                                    ),
                                   ),
+                                  if (_selectingSeason) ...<Widget>[
+                                    const SizedBox(width: 8),
+                                    SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: accent,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: <Widget>[
+                                    for (int i = 0; i < _seasons.length; i++)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 8,
+                                        ),
+                                        child: InkWell(
+                                          onTap: () =>
+                                              _selectSeason(_seasons[i]),
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                          child: AnimatedContainer(
+                                            duration: AppMotion.enter,
+                                            curve: AppMotion.enterCurve,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  _seasons[i].id ==
+                                                      _anime.anilistId
+                                                  ? accent
+                                                  : (isDark
+                                                        ? AppTheme.cardDark
+                                                        : AppTheme.cardLight),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                            child: Text(
+                                              'Season ${i + 1}',
+                                              style: TextStyle(
+                                                color:
+                                                    _seasons[i].id ==
+                                                        _anime.anilistId
+                                                    ? AppTheme.onAccent(accent)
+                                                    : primaryText,
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
+                              ),
                             ],
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                EpisodeSection(
-                  // A new season is a new anime: reset the episode
-                  // section's state (grid mode, range, highlight).
-                  key: ValueKey<String>(_anime.id),
-                  anime: _anime,
-                  episodes: _episodes,
-                  store: _store,
-                  audioFilter: _subDub,
-                  onAudioFilterChanged: (String v) {
-                    if (v == 'Sub' || v == 'Dub') {
-                      setState(() => _subDub = v);
-                    }
-                  },
-                  onPlay: (Episode ep) {
-                    _openFullPlayer(episode: ep);
-                  },
-                  onToggleDownload: _toggleDownload,
-                ),
-              ],
-              // Torrent Stream tab (0.2.37): the 0.2.36 torrent
-              // section moved into its own tab — never in the
-              // server picker / Sources list. P2P only, no debrid.
-              // Mounted only while the tab is open, so the search
-              // runs on first open (session lives in the service).
-              if (_detailTab == 1 && _episodes.isNotEmpty)
-                TorrentSection(
-                  key: ValueKey<String>('torrents-${_anime.id}'),
-                  anime: _anime,
-                  // 0.2.38: default box = next unwatched episode
-                  // (progress + 1, clamped), else EP 1.
-                  initialEpisode:
-                      ((_store.progressEpisodeFor(_anime) ??
-                                  _anime.currentEpisode ??
-                                  0) +
-                              1)
-                          .clamp(
-                            1,
-                            _anime.episodeCount < 1
-                                ? 1
-                                : _anime.episodeCount,
-                          ),
-                  search: _services.torrentSearch,
-                  torrents: _services.torrents,
-                  onPlayTorrent: _playTorrent,
-                  onDownloadTorrent: _downloadTorrent,
-                ),
-            ],
-          );
-        },
+                      // Store listener scoped to the episode section
+                      // (download/watched ticks) + FadeSwap so a season
+                      // switch fades the new episodes in.
+                      FadeSwap(
+                        child: ListenableBuilder(
+                          key: ValueKey<String>('eps-${_anime.id}'),
+                          listenable: _store,
+                          builder: (BuildContext context, Widget? _) =>
+                              EpisodeSection(
+                                key: ValueKey<String>(_anime.id),
+                                anime: _anime,
+                                episodes: _episodes,
+                                store: _store,
+                                audioFilter: _subDub,
+                                onAudioFilterChanged: (String v) {
+                                  if (v == 'Sub' || v == 'Dub') {
+                                    setState(() => _subDub = v);
+                                  }
+                                },
+                                onPlay: (Episode ep) {
+                                  _openFullPlayer(episode: ep);
+                                },
+                                onToggleDownload: _toggleDownload,
+                              ),
+                        ),
+                      ),
+                    ],
+                  )
+                : (_episodes.isEmpty
+                      ? const AppEmptyState(
+                          key: ValueKey<String>('torrent-empty'),
+                          compact: true,
+                          icon: Icons.schedule_rounded,
+                          title: 'No episodes yet',
+                          body: 'Episode aate hi torrent links yahan dikhenge.',
+                        )
+                      : TorrentSection(
+                          // Torrent Stream tab (0.2.37): the 0.2.36 torrent
+                          // section moved into its own tab — never in the
+                          // server picker / Sources list. P2P only, no debrid.
+                          // Mounted only while the tab is open, so the search
+                          // runs on first open (session lives in the service).
+                          key: ValueKey<String>('torrents-${_anime.id}'),
+                          anime: _anime,
+                          // 0.2.38: default box = next unwatched episode
+                          // (progress + 1, clamped), else EP 1.
+                          initialEpisode:
+                              ((_store.progressEpisodeFor(_anime) ??
+                                          _anime.currentEpisode ??
+                                          0) +
+                                      1)
+                                  .clamp(
+                                    1,
+                                    _anime.episodeCount < 1
+                                        ? 1
+                                        : _anime.episodeCount,
+                                  ),
+                          search: _services.torrentSearch,
+                          torrents: _services.torrents,
+                          onPlayTorrent: _playTorrent,
+                          onDownloadTorrent: _downloadTorrent,
+                          // 0.2.39: Torrent tab mirrors Online — same
+                          // SEASON pills, driven by the same _seasons /
+                          // _selectSeason, so switching season here swaps
+                          // _anime (seasonNumber set) and the torrent
+                          // popup searches that season + episode. The key
+                          // above ('torrents-${_anime.id}', id is
+                          // 'anilist-<id>' per season entry) resets the
+                          // section's state per season.
+                          seasons: _seasons,
+                          selectingSeason: _selectingSeason,
+                          onSelectSeason: _selectSeason,
+                        ))),
+          ),
+        ],
       ),
     );
   }
@@ -1453,6 +1531,10 @@ class _PosterHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Safe-area aware: clear the Dynamic Island / notch on tall
+    // phones, keep the old 48 on short-status-bar devices.
+    final double topPad = MediaQuery.paddingOf(context).top;
+    final double buttonTop = topPad > 44 ? topPad + 4 : 48;
     return SizedBox(
       height: 300,
       child: Stack(
@@ -1474,28 +1556,56 @@ class _PosterHero extends StatelessWidget {
             ),
           ),
           Positioned(
-            top: 48,
+            top: buttonTop,
             left: 12,
-            child: IconButton(
-              icon: const Icon(
-                Icons.arrow_back_ios_new_rounded,
-                color: Colors.white,
-              ),
+            child: _HeroButton(
+              icon: Icons.arrow_back_ios_new_rounded,
+              iconSize: 20,
               onPressed: onBack,
             ),
           ),
           Positioned(
-            top: 48,
+            top: buttonTop,
             right: 12,
-            child: IconButton(
-              icon: Icon(
-                saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-                color: Colors.white,
-              ),
+            child: _HeroButton(
+              icon: saved
+                  ? Icons.bookmark_rounded
+                  : Icons.bookmark_border_rounded,
+              iconSize: 22,
               onPressed: onToggleSaved,
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Hero overlay button: white icon on a soft dark circle so it
+/// stays readable over bright poster art (bare icons vanished on
+/// light banners). 40 tap target, same spot as before.
+class _HeroButton extends StatelessWidget {
+  const _HeroButton({
+    required this.icon,
+    required this.iconSize,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final double iconSize;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.35),
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: IconButton(
+        icon: Icon(icon, color: Colors.white, size: iconSize),
+        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+        padding: EdgeInsets.zero,
+        onPressed: onPressed,
       ),
     );
   }
@@ -1548,13 +1658,18 @@ class _ExpandableSynopsisState extends State<_ExpandableSynopsis> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(
-              widget.text,
-              style: widget.textStyle,
-              maxLines: _expanded ? null : 3,
-              overflow: _expanded
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
+            AnimatedSize(
+              duration: AppMotion.enter,
+              curve: AppMotion.enterCurve,
+              alignment: Alignment.topCenter,
+              child: Text(
+                widget.text,
+                style: widget.textStyle,
+                maxLines: _expanded ? null : 3,
+                overflow: _expanded
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
+              ),
             ),
             if (showToggle) ...<Widget>[
               const SizedBox(height: 4),
@@ -1562,7 +1677,10 @@ class _ExpandableSynopsisState extends State<_ExpandableSynopsis> {
                 onTap: () => setState(() => _expanded = !_expanded),
                 borderRadius: BorderRadius.circular(6),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 8,
+                  ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[

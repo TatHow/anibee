@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme.dart';
+
 /// The splash: the AniBee mark + wordmark centered on the dark navy
 /// background — the same composition as the native launch screen, so
 /// the handoff between the two is seamless.
@@ -24,7 +26,8 @@ class SplashView extends StatelessWidget {
   Widget build(BuildContext context) {
     return AnimatedOpacity(
       opacity: opacity,
-      duration: const Duration(milliseconds: 400),
+      duration: AppMotion.enter,
+      curve: AppMotion.exitCurve,
       child: Container(
         color: const Color(0xFF0D142E),
         alignment: Alignment.center,

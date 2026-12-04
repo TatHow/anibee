@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models.dart';
 import '../theme.dart';
+import 'motion.dart';
 
 /// Real cover art (M1.1): the anime's poster from the network (AniList CDN
 /// or TMDB), cached in Flutter's in-memory ImageCache, with the gradient
@@ -43,28 +44,60 @@ class PosterArt extends StatelessWidget {
           fit: StackFit.expand,
           children: <Widget>[
             if (url != null)
-              Image.network(
-                url,
-                fit: BoxFit.cover,
-                // While the poster loads (or if it fails), the gradient
-                // underneath shows — never a blank tile.
-                loadingBuilder:
-                    (
-                      BuildContext context,
-                      Widget child,
-                      ImageChunkEvent? progress,
-                    ) {
-                      if (progress == null) return child;
-                      return const SizedBox.shrink();
-                    },
-                errorBuilder:
-                    (
-                      BuildContext context,
-                      Object error,
-                      StackTrace? stackTrace,
-                    ) {
-                      return const SizedBox.shrink();
-                    },
+              // 0.2.39 jank: decode at DISPLAY size (cacheWidth =
+              // laid-out width x devicePixelRatio), not the CDN's
+              // full resolution — a 128 pt card was decoding a
+              // ~1000 px poster, and a grid of those hitches scroll.
+              // frameBuilder fades the art in over the gradient
+              // instead of pop-in; gaplessPlayback keeps the old
+              // frame when the URL swaps (season switch).
+              LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final double dpr = MediaQuery.devicePixelRatioOf(context);
+                  final int? cacheWidth = constraints.maxWidth.isFinite
+                      ? (constraints.maxWidth * dpr).round().clamp(64, 1600)
+                      : null;
+                  return Image.network(
+                    url,
+                    fit: BoxFit.cover,
+                    cacheWidth: cacheWidth,
+                    gaplessPlayback: true,
+                    frameBuilder:
+                        (
+                          BuildContext context,
+                          Widget child,
+                          int? frame,
+                          bool wasSynchronouslyLoaded,
+                        ) {
+                          if (wasSynchronouslyLoaded) return child;
+                          return AnimatedOpacity(
+                            opacity: frame == null ? 0 : 1,
+                            duration: AppMotion.enter,
+                            curve: AppMotion.enterCurve,
+                            child: child,
+                          );
+                        },
+                    // While the poster loads (or if it fails), the
+                    // gradient underneath shows — never a blank tile.
+                    loadingBuilder:
+                        (
+                          BuildContext context,
+                          Widget child,
+                          ImageChunkEvent? progress,
+                        ) {
+                          if (progress == null) return child;
+                          return const SizedBox.shrink();
+                        },
+                    errorBuilder:
+                        (
+                          BuildContext context,
+                          Object error,
+                          StackTrace? stackTrace,
+                        ) {
+                          return const SizedBox.shrink();
+                        },
+                  );
+                },
               ),
             if (url == null)
               Positioned(
@@ -104,6 +137,7 @@ class PosterArt extends StatelessWidget {
                       color: Colors.white,
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
+                      height: 1.25,
                     ),
                   ),
                 ),
@@ -138,79 +172,83 @@ class PosterCard extends StatelessWidget {
     // flexes into whatever height the parent gives the card (grid cell
     // / fixed-height row, like Home's _GridCard) and the width is the
     // real cell width measured here — never infinity.
-    return GestureDetector(
-      onTap: onTap,
-      child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints constraints) {
-          final double cardWidth = constraints.maxWidth.isFinite
-              ? constraints.maxWidth
-              : width;
-          return SizedBox(
-            width: cardWidth,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: Container(
-                    width: cardWidth,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.08)
-                            : Colors.black.withValues(alpha: 0.08),
+    return PressScale(
+      child: GestureDetector(
+        onTap: onTap,
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final double cardWidth = constraints.maxWidth.isFinite
+                ? constraints.maxWidth
+                : width;
+            return SizedBox(
+              width: cardWidth,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    child: Container(
+                      width: cardWidth,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : Colors.black.withValues(alpha: 0.08),
+                        ),
                       ),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: PosterArt(anime: anime),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  anime.title.toUpperCase(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: isDark
-                        ? AppTheme.textPrimaryDark
-                        : AppTheme.textPrimaryLight,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                if (anime.currentEpisode != null) ...<Widget>[
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: LinearProgressIndicator(
-                      value: anime.progress,
-                      minHeight: 4,
-                      backgroundColor: isDark
-                          ? const Color(0xFF2A2A38)
-                          : const Color(0xFFD5D5DE),
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        Theme.of(context).colorScheme.primary,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: PosterArt(anime: anime),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   Text(
-                    'Ep ${anime.currentEpisode} • '
-                    '${anime.minutesLeft ?? 0}min left',
+                    anime.title.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: isDark
-                          ? AppTheme.textSecondaryDark
-                          : AppTheme.textSecondaryLight,
-                      fontSize: 11,
+                          ? AppTheme.textPrimaryDark
+                          : AppTheme.textPrimaryLight,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                  if (anime.currentEpisode != null) ...<Widget>[
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(
+                        value: anime.progress,
+                        minHeight: 4,
+                        backgroundColor: isDark
+                            ? AppTheme.trackDark
+                            : AppTheme.trackLight,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Ep ${anime.currentEpisode} • '
+                      '${anime.minutesLeft ?? 0}min left',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isDark
+                            ? AppTheme.textSecondaryDark
+                            : AppTheme.textSecondaryLight,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -246,7 +284,7 @@ class AnimeRow extends StatelessWidget {
                   color: isDark
                       ? AppTheme.textPrimaryDark
                       : AppTheme.textPrimaryLight,
-                  fontSize: 17,
+                  fontSize: 16,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -257,6 +295,7 @@ class AnimeRow extends StatelessWidget {
                       ? AppTheme.textSecondaryDark
                       : AppTheme.textSecondaryLight,
                   fontSize: 13,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],

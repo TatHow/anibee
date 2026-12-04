@@ -280,6 +280,18 @@ class AppServices {
     }
   }
 
+  /// Push a "Remove from list" to AniList (0.2.39, best-effort,
+  /// never throws). Without this the next pull resurrects the
+  /// title, because removal used to be local-only.
+  Future<void> pushListRemoval({
+    required SettingsStore store,
+    required Anime anime,
+  }) async {
+    if (store.anilistConnected && anime.anilistId != null) {
+      await anilist.deleteListEntry(store.anilistToken!, anime.anilistId!);
+    }
+  }
+
   /// Two-way AniList sync, PULL half (0.2.11): fetch the user's
   /// AniList list and merge it into the local Collection.
   ///

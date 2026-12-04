@@ -181,7 +181,9 @@ void main() {
       );
       await tester.tap(actionChip);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      // Grid crossfades on filter change (0.2.39): outgoing grid
+      // is gone after the 260ms entrance / 200ms exit.
+      await tester.pump(const Duration(milliseconds: 400));
       // The grid filtered (Frieren gone) but the MOVIES row stays.
       expect(find.text("Frieren: Beyond Journey's End"), findsNothing);
       expect(find.text('MOVIES'), findsOneWidget);

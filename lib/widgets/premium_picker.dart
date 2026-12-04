@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
+import 'motion.dart';
+import 'polish.dart';
 
 /// One option in a premium selection picker.
 class PremiumPickerOption<T> {
@@ -47,6 +49,7 @@ Future<T?> showPremiumPicker<T>({
   final Color sheetBg = isDark ? AppTheme.cardDark : AppTheme.cardLight;
   return showModalBottomSheet<T>(
     context: context,
+    sheetAnimationStyle: AppMotion.sheetStyle,
     // 0.2.10: scroll-controlled + capped — the old plain Column had
     // NO scroll view and the default sheet cap cut it off, so with
     // 12 ranges (One Piece, 1180 eps) everything below 701-800 was
@@ -67,20 +70,13 @@ Future<T?> showPremiumPicker<T>({
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               const SizedBox(height: 8),
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF3A3A48),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
+              const SheetHandle(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
                 child: Text(
                   title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: primaryText,
                     fontSize: 18,
@@ -102,24 +98,29 @@ Future<T?> showPremiumPicker<T>({
               // space); Flexible caps it at the sheet max so a long
               // list scrolls instead of overflowing.
               Flexible(
-                child: ListView(
+                // Lazy builder: a 12-range picker builds only the
+                // visible rows while the sheet slides up.
+                child: ListView.builder(
                   shrinkWrap: true,
                   padding: EdgeInsets.zero,
-                  children: <Widget>[
-                    for (final PremiumPickerOption<T> option in options)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                        child: _PremiumPickerRow<T>(
-                          option: option,
-                          isSelected:
-                              !option.destructive && option.value == selected,
-                          accent: accent,
-                          primaryText: primaryText,
-                          secondaryText: secondaryText,
-                        ),
+                  itemCount: options.length + 1,
+                  itemBuilder: (BuildContext context, int index) {
+                    if (index == options.length) {
+                      return const SizedBox(height: 8);
+                    }
+                    final PremiumPickerOption<T> option = options[index];
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                      child: _PremiumPickerRow<T>(
+                        option: option,
+                        isSelected:
+                            !option.destructive && option.value == selected,
+                        accent: accent,
+                        primaryText: primaryText,
+                        secondaryText: secondaryText,
                       ),
-                    const SizedBox(height: 8),
-                  ],
+                    );
+                  },
                 ),
               ),
             ],
@@ -150,56 +151,68 @@ class _PremiumPickerRow<T> extends StatelessWidget {
     final Color labelColor = option.destructive
         ? Colors.redAccent
         : primaryText;
-    return InkWell(
-      onTap: () => Navigator.of(context).pop(option.value),
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? accent.withValues(alpha: 0.16)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
-          border: isSelected
-              ? Border.all(color: accent.withValues(alpha: 0.45))
-              : Border.all(color: Colors.transparent),
-        ),
-        child: Row(
-          children: <Widget>[
-            if (option.icon != null) ...<Widget>[
-              Icon(
-                option.icon,
-                size: 20,
-                color: isSelected ? accent : secondaryText,
-              ),
-              const SizedBox(width: 12),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    option.label,
-                    style: TextStyle(
-                      color: labelColor,
-                      fontSize: 15,
-                      fontWeight: isSelected
-                          ? FontWeight.w800
-                          : FontWeight.w600,
-                    ),
-                  ),
-                  if (option.subtitle != null) ...<Widget>[
-                    const SizedBox(height: 2),
+    return PressScale(
+      scale: 0.98,
+      child: InkWell(
+        onTap: () => Navigator.of(context).pop(option.value),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? accent.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            border: isSelected
+                ? Border.all(color: accent.withValues(alpha: 0.45))
+                : Border.all(color: Colors.transparent),
+          ),
+          child: Row(
+            children: <Widget>[
+              if (option.icon != null) ...<Widget>[
+                Icon(
+                  option.icon,
+                  size: 20,
+                  color: isSelected ? accent : secondaryText,
+                ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
                     Text(
-                      option.subtitle!,
-                      style: TextStyle(color: secondaryText, fontSize: 12),
+                      option.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: labelColor,
+                        fontSize: 15,
+                        fontWeight: isSelected
+                            ? FontWeight.w800
+                            : FontWeight.w600,
+                      ),
                     ),
+                    if (option.subtitle != null) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(
+                        option.subtitle!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: secondaryText,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-            if (isSelected) Icon(Icons.check_rounded, color: accent, size: 22),
-          ],
+              if (isSelected)
+                Icon(Icons.check_rounded, color: accent, size: 22),
+            ],
+          ),
         ),
       ),
     );

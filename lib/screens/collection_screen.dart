@@ -5,6 +5,7 @@ import '../models.dart';
 import '../services/app_services.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import '../widgets/motion.dart';
 import '../widgets/poster.dart';
 import '../widgets/reicon_icon.dart';
 
@@ -42,10 +43,7 @@ class CollectionScreen extends StatefulWidget {
   /// synced entry wins (fresher metadata). Pure — unit-tested.
   /// (Static on the public widget, not the private State, so tests
   /// can reach it.)
-  static List<Anime> mergeCatalogue(
-    List<Anime> catalogue,
-    List<Anime> synced,
-  ) {
+  static List<Anime> mergeCatalogue(List<Anime> catalogue, List<Anime> synced) {
     final Map<int, Anime> byAnilistId = <int, Anime>{};
     final List<Anime> out = <Anime>[];
     for (final Anime a in catalogue) {
@@ -151,14 +149,23 @@ class _CollectionScreenState extends State<CollectionScreen> {
                   if (widget.store.anilistConnected)
                     _syncing
                         ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                            width: 48,
+                            height: 48,
+                            child: Center(
+                              child: SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            ),
                           )
                         : IconButton(
                             icon: Icon(
                               Icons.sync_rounded,
                               color: secondaryText,
+                              size: 22,
                             ),
                             tooltip: 'Sync from AniList',
                             onPressed: () => _pullAnilist(force: true),
@@ -174,8 +181,8 @@ class _CollectionScreenState extends State<CollectionScreen> {
                     Expanded(
                       child: Padding(
                         padding: EdgeInsets.only(
-                          left: i == 0 ? 0 : 4,
-                          right: i == _tabs.length - 1 ? 0 : 4,
+                          left: i == 0 ? 0 : 3,
+                          right: i == _tabs.length - 1 ? 0 : 3,
                         ),
                         child: _ListTab(
                           label: '${_tabs[i].label} (${lists[i].length})',
@@ -189,8 +196,7 @@ class _CollectionScreenState extends State<CollectionScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
+            FadeSwap(
               child: current.isEmpty
                   ? _EmptyList(
                       key: ValueKey<String>('empty-${_tabs[_tab].status}'),
@@ -249,8 +255,10 @@ class _ListTab extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+      child: AnimatedContainer(
+        duration: AppMotion.enter,
+        curve: AppMotion.enterCurve,
+        padding: const EdgeInsets.symmetric(vertical: 11),
         decoration: BoxDecoration(
           color: selected
               ? accent
@@ -346,8 +354,9 @@ class _EmptyList extends StatelessWidget {
                 Theme.of(context).colorScheme.primary,
               ),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(10),
               ),
+              padding: const EdgeInsets.symmetric(horizontal: 24),
             ),
             child: const Text(
               'Browse anime',

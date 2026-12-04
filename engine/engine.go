@@ -1,0 +1,539 @@
+// Package engine is AniBee's torrent engine: an anacrolix/torrent client
+// (the same class of engine Seanime uses) controlled over loopback HTTP.
+//
+// It is built for gomobile bind: the only exported symbols are Start, Stop
+// and Version, using only basic types (string, int64, error). Everything
+// else is unexported and reached through the HTTP API on 127.0.0.1.
+//
+// Build tags for the iOS xcframework: -tags "nosqlite nowebtorrent purego_utp"
+//   - nosqlite: anacrolix's sqlite piece-completion (modernc.org/sqlite via
+//     go-llsqlite) is only compiled with cgo; gomobile iOS builds have cgo
+//     on, so without this tag that huge pure-Go-but-platform-generated
+//     sqlite would be linked in. We use bolt piece completion instead
+//     (go.etcd.io/bbolt, plain pure Go).
+//   - nowebtorrent: drops pion/WebRTC peers and ws trackers, which AniBee
+//     does not use; TCP/uTP peers, DHT, PEX and HTTP/UDP trackers remain.
+package engine
+
+import (
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	g "github.com/anacrolix/generics"
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
+)
+
+const version = "anibee-engine/1.0.0 (anacrolix/torrent v1.64.0)"
+
+// Version returns the engine version string.
+func Version() string { return version }
+
+// metadataTimeout bounds how long POST /torrents (and resume) wait for
+// torrent metadata before responding with an error. The torrent stays
+// registered either way, so Dart can keep polling status and re-POST.
+const metadataTimeout = 90 * time.Second
+
+// headPriorityBytes is how much of the selected file's head gets raised
+// piece priority on add, so playback can start before the reader's own
+// readahead priorities take over.
+const headPriorityBytes = 16 << 20
+
+// streamReadahead is the reader readahead for /stream.
+const streamReadahead = 16 << 20
+
+var global struct {
+	sync.Mutex
+	srv *server
+}
+
+type server struct {
+	client  *torrent.Client
+	httpSrv *http.Server
+	port    int64
+	dataDir string
+
+	mu      sync.Mutex
+	entries map[string]*entry // key: lowercase hex infohash
+}
+
+// Start creates the torrent client and the loopback HTTP server and returns
+// the HTTP port. dataDir holds engine state (cached metainfo); torrent data
+// itself goes to each torrent's downloadDir. Calling Start again while
+// running returns the existing port.
+func Start(dataDir string) (int64, error) {
+	global.Lock()
+	defer global.Unlock()
+	if global.srv != nil {
+		return global.srv.port, nil
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return 0, fmt.Errorf("dataDir is required")
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(filepath.Join(abs, "metainfo"), 0o755); err != nil {
+		return 0, err
+	}
+
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = abs
+	cfg.ListenPort = 0 // random free port for peer connections
+	// BEP14 LSD stays OFF: cfg.LocalServiceDiscovery is nil, which disables
+	// it. LSD uses multicast, which on iOS needs the restricted
+	// com.apple.developer.networking.multicast entitlement that this
+	// sideloaded app does not have; multicast socket failures crashed the
+	// previous engine on the phone. DHT + trackers + PEX carry discovery.
+	cfg.LocalServiceDiscovery = nil
+	// UPnP port forwarding also discovers via SSDP multicast: same iOS
+	// entitlement problem, and a phone behind NAT gains little from it.
+	cfg.NoDefaultPortForwarding = true
+	cfg.DisablePEX = false
+	cfg.NoDHT = false
+	cfg.DisableWebtorrent = true
+	// Phone-sized peer limits (these are also anacrolix's defaults).
+	cfg.EstablishedConnsPerTorrent = 50
+	cfg.HalfOpenConnsPerTorrent = 25
+	cfg.TotalHalfOpenConns = 100
+	cfg.TorrentPeersHighWater = 300
+	// Upload while downloading (tit-for-tat, default), but no obligation to
+	// keep seeding after completion: cfg.Seed stays false.
+	cfg.Seed = false
+	cfg.HTTPUserAgent = "anibee-engine/1.0.0"
+	// Respect HTTP_PROXY/HTTPS_PROXY env for tracker announces and web
+	// seeds. Absent on iOS (direct connections there); present in dev/CI
+	// environments that only allow proxied egress.
+	cfg.HTTPProxy = http.ProxyFromEnvironment
+	cfg.Slogger = slog.New(slog.DiscardHandler)
+
+	client, err := torrent.NewClient(cfg)
+	if err != nil {
+		return 0, err
+	}
+
+	s := &server{
+		client:  client,
+		dataDir: abs,
+		entries: make(map[string]*entry),
+	}
+	mux := http.NewServeMux()
+	s.routes(mux)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		client.Close()
+		return 0, err
+	}
+	s.port = int64(ln.Addr().(*net.TCPAddr).Port)
+	s.httpSrv = &http.Server{Handler: mux}
+	go s.httpSrv.Serve(ln)
+	global.srv = s
+	return s.port, nil
+}
+
+// Stop shuts down the HTTP server and the torrent client. Downloaded files
+// and piece-completion state stay on disk, so a later Start + re-add of the
+// same torrent/downloadDir resumes. Safe to call when not running.
+func Stop() {
+	global.Lock()
+	s := global.srv
+	global.srv = nil
+	global.Unlock()
+	if s == nil {
+		return
+	}
+	s.httpSrv.Close()
+	s.mu.Lock()
+	entries := make([]*entry, 0, len(s.entries))
+	for _, e := range s.entries {
+		entries = append(entries, e)
+	}
+	s.entries = make(map[string]*entry)
+	s.mu.Unlock()
+	for _, e := range entries {
+		e.deactivate()
+	}
+	s.client.Close()
+}
+
+// entry is one registered torrent. It stays registered while paused (with
+// t == nil) so status keeps working and resume needs no body.
+type entry struct {
+	hash string // lowercase hex infohash
+
+	mu            sync.Mutex
+	t             *torrent.Torrent // nil while paused
+	store         storage.ClientImplCloser
+	selected      *torrent.File // valid while t != nil and hasMetadata
+	paused        bool
+	hasMetadata   bool
+	name          string
+	fileName      string // path relative to downloadDir, '/' separators
+	fileSize      int64
+	files         []fileJSON
+	magnet        string
+	torrentPath   string
+	downloadDir   string
+	extraTrackers []string
+	metaReady     chan struct{} // closed when metadata processed (per activation)
+	done          chan struct{} // closed on deactivate, stops watchMetadata
+
+	// download-speed sampling (from Stats().BytesReadData deltas)
+	lastReadBytes int64
+	lastSample    time.Time
+	speedBps      float64
+
+	// last status snapshot, served while paused
+	snap statusJSON
+}
+
+type fileJSON struct {
+	Path   string `json:"path"`
+	Length int64  `json:"length"`
+}
+
+type addRequest struct {
+	Magnet        string   `json:"magnet"`
+	TorrentPath   string   `json:"torrentPath"`
+	DownloadDir   string   `json:"downloadDir"`
+	ExtraTrackers []string `json:"extraTrackers"`
+}
+
+type addResponse struct {
+	InfoHash string     `json:"infoHash"`
+	Name     string     `json:"name"`
+	FileName string     `json:"fileName"`
+	FileSize int64      `json:"fileSize"`
+	Files    []fileJSON `json:"files"`
+}
+
+type statusJSON struct {
+	Fraction        float64 `json:"fraction"`
+	DownloadedBytes int64   `json:"downloadedBytes"`
+	TotalBytes      int64   `json:"totalBytes"`
+	SpeedBps        int64   `json:"speedBps"`
+	PeersConnected  int     `json:"peersConnected"`
+	PeersFound      int     `json:"peersFound"`
+	Complete        bool    `json:"complete"`
+	Paused          bool    `json:"paused"`
+	HeadBytes       int64   `json:"headBytes"`
+	HasMetadata     bool    `json:"hasMetadata"`
+}
+
+// buildSpec turns an add request into a TorrentSpec + infohash. For magnets
+// it first checks the metainfo cache (dataDir/metainfo/<hash>.torrent,
+// written whenever metadata arrives), so re-adding after an engine restart
+// or a pause does not need a fresh BEP9 metadata fetch from peers.
+func (s *server) buildSpec(req addRequest) (*torrent.TorrentSpec, string, error) {
+	var spec *torrent.TorrentSpec
+	var magnetTrackers []string
+
+	switch {
+	case req.TorrentPath != "" && req.Magnet != "":
+		return nil, "", fmt.Errorf("give magnet or torrentPath, not both")
+	case req.TorrentPath != "":
+		mi, err := metainfo.LoadFromFile(req.TorrentPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("loading torrent file: %w", err)
+		}
+		var err2 error
+		spec, err2 = torrent.TorrentSpecFromMetaInfoErr(mi)
+		if err2 != nil {
+			return nil, "", fmt.Errorf("parsing torrent file: %w", err2)
+		}
+	case req.Magnet != "":
+		m, err := metainfo.ParseMagnetUri(req.Magnet)
+		if err != nil {
+			return nil, "", fmt.Errorf("parsing magnet: %w", err)
+		}
+		magnetTrackers = m.Trackers
+		magnetSpec, err := torrent.TorrentSpecFromMagnetUri(req.Magnet)
+		if err != nil {
+			return nil, "", fmt.Errorf("parsing magnet: %w", err)
+		}
+		spec = magnetSpec
+		cachePath := filepath.Join(s.dataDir, "metainfo", m.InfoHash.HexString()+".torrent")
+		if mi, err := metainfo.LoadFromFile(cachePath); err == nil {
+			if cached, err := torrent.TorrentSpecFromMetaInfoErr(mi); err == nil &&
+				cached.InfoHash == m.InfoHash {
+				// Cached metainfo gives instant metadata, but keep the
+				// magnet's peer addresses / webseeds / sources: they are
+				// not in the metainfo and may be the only way back to
+				// peers (e.g. x.pe) after a pause or restart.
+				cached.PeerAddrs = append(cached.PeerAddrs, magnetSpec.PeerAddrs...)
+				cached.Webseeds = append(cached.Webseeds, magnetSpec.Webseeds...)
+				cached.Sources = append(cached.Sources, magnetSpec.Sources...)
+				spec = cached
+			}
+		}
+	default:
+		return nil, "", fmt.Errorf("magnet or torrentPath is required")
+	}
+
+	if spec.InfoHash.IsZero() {
+		return nil, "", fmt.Errorf("torrent has no v1 infohash (v2-only torrents are not supported)")
+	}
+	// Merge trackers: metainfo/magnet tiers first, then magnet trackers not
+	// already present, then caller-supplied extra trackers. Each extra
+	// tracker gets its own tier so all of them get announced to.
+	seen := make(map[string]bool)
+	for _, tier := range spec.Trackers {
+		for _, tr := range tier {
+			seen[tr] = true
+		}
+	}
+	for _, tr := range append(magnetTrackers, req.ExtraTrackers...) {
+		tr = strings.TrimSpace(tr)
+		if tr == "" || seen[tr] {
+			continue
+		}
+		seen[tr] = true
+		spec.Trackers = append(spec.Trackers, []string{tr})
+	}
+	return spec, spec.InfoHash.HexString(), nil
+}
+
+// newStorage builds per-torrent file storage rooted at downloadDir.
+//
+// Layout contract: the selected file ends up at downloadDir/<fileName>,
+// where fileName is File.DisplayPath() — the torrent name for single-file
+// torrents, the relative path for multi-file ones. anacrolix's default
+// would nest multi-file torrents under downloadDir/<torrent name>/, so a
+// custom FilePathMaker drops that prefix.
+//
+// Part files are disabled: with them on (the anacrolix default in this
+// version) incomplete files live at "<name>.part" and only get their real
+// name at 100%, which breaks the path Dart is told. Instead data is
+// written directly at the final path (sparse until pieces land) and piece
+// completion persists in a bolt DB under downloadDir/.anibee, which is
+// what makes resume-after-restart skip completed pieces. downloadDir must
+// be unique per torrent (the bolt DB is exclusively locked while active).
+//
+// Mmap file IO is disabled: a mapped file that is truncated/replaced
+// underneath faults the whole process with SIGBUS instead of erroring,
+// which on a phone is an unrecoverable crash. Classic read/write is fine.
+func newStorage(downloadDir string) (storage.ClientImplCloser, error) {
+	if err := os.MkdirAll(downloadDir, 0o755); err != nil {
+		return nil, err
+	}
+	completion, err := storage.NewBoltPieceCompletion(filepath.Join(downloadDir, ".anibee"))
+	if err != nil {
+		return nil, fmt.Errorf("opening piece completion store: %w", err)
+	}
+	return storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir:   downloadDir,
+		PieceCompletion: completion,
+		UsePartFiles:    g.Some(false),
+		DisableMmap:     true,
+		FilePathMaker: func(opts storage.FilePathMakerOpts) string {
+			if opts.Info.IsDir() {
+				return filepath.Join(opts.File.BestPath()...)
+			}
+			return opts.Info.BestName()
+		},
+	}), nil
+}
+
+// activate adds the entry's torrent to the client (or re-adds after pause)
+// and starts the metadata watcher. Caller must not hold e.mu.
+func (s *server) activate(e *entry, req addRequest) error {
+	spec, hash, err := s.buildSpec(req)
+	if err != nil {
+		return err
+	}
+	if hash != e.hash {
+		return fmt.Errorf("request is for torrent %s, not %s", hash, e.hash)
+	}
+	store, err := newStorage(req.DownloadDir)
+	if err != nil {
+		return err
+	}
+	spec.Storage = store
+	t, _, err := s.client.AddTorrentSpec(spec)
+	if err != nil {
+		store.Close()
+		return err
+	}
+	e.mu.Lock()
+	e.t = t
+	e.store = store
+	e.paused = false
+	e.magnet = req.Magnet
+	e.torrentPath = req.TorrentPath
+	e.downloadDir = req.DownloadDir
+	e.extraTrackers = req.ExtraTrackers
+	e.metaReady = make(chan struct{})
+	e.done = make(chan struct{})
+	e.lastReadBytes = 0
+	e.lastSample = time.Time{}
+	e.speedBps = 0
+	metaReady, done := e.metaReady, e.done
+	e.mu.Unlock()
+	go s.watchMetadata(e, t, metaReady, done)
+	return nil
+}
+
+// watchMetadata waits for metadata, then selects the file to download,
+// sets priorities and caches the metainfo. It runs in its own goroutine so
+// metadata is processed even if the POST that added the torrent timed out
+// or its caller disconnected.
+func (s *server) watchMetadata(e *entry, t *torrent.Torrent, metaReady, done chan struct{}) {
+	select {
+	case <-t.GotInfo():
+	case <-done:
+		return
+	}
+	info := t.Info()
+	files := t.Files()
+	selected := selectFile(files)
+
+	// Only the selected file downloads; everything else is priority none.
+	// (Pieces shared with neighbouring files still arrive as part of the
+	// selected file's edge pieces.)
+	for _, f := range files {
+		if f == selected {
+			f.SetPriority(torrent.PiecePriorityNormal)
+		} else {
+			f.SetPriority(torrent.PiecePriorityNone)
+		}
+	}
+	prioritizeHead(selected, info.PieceLength)
+
+	fileList := make([]fileJSON, 0, len(files))
+	for _, f := range files {
+		fileList = append(fileList, fileJSON{Path: f.DisplayPath(), Length: f.Length()})
+	}
+
+	e.mu.Lock()
+	if e.t == t { // still the live activation
+		e.selected = selected
+		e.hasMetadata = true
+		e.name = t.Name()
+		e.fileName = selected.DisplayPath()
+		e.fileSize = selected.Length()
+		e.files = fileList
+	}
+	e.mu.Unlock()
+
+	s.cacheMetainfo(e.hash, t)
+	close(metaReady)
+}
+
+// prioritizeHead raises priority on the selected file's first
+// headPriorityBytes (PiecePriorityNow) and its last couple of pieces
+// (PiecePriorityHigh, for mp4 moov-at-end / mkv cues), so playback can
+// start and seek metadata is present early. The /stream reader's
+// responsive readahead handles the playhead from there.
+func prioritizeHead(f *torrent.File, pieceLength int64) {
+	if pieceLength <= 0 {
+		return
+	}
+	headPieces := int((headPriorityBytes + pieceLength - 1) / pieceLength)
+	if headPieces < 1 {
+		headPieces = 1
+	}
+	total := f.EndPieceIndex() - f.BeginPieceIndex()
+	i := 0
+	for p := range f.Pieces() {
+		switch {
+		case i < headPieces:
+			p.SetPriority(torrent.PiecePriorityNow)
+		case i >= total-2:
+			p.SetPriority(torrent.PiecePriorityHigh)
+		}
+		i++
+	}
+}
+
+var videoExts = map[string]bool{
+	".mkv": true, ".mp4": true, ".m4v": true, ".webm": true, ".avi": true,
+}
+
+// selectFile picks the largest video file, or the largest file overall if
+// the torrent has no video file.
+func selectFile(files []*torrent.File) *torrent.File {
+	var best, bestVideo *torrent.File
+	for _, f := range files {
+		if best == nil || f.Length() > best.Length() {
+			best = f
+		}
+		ext := strings.ToLower(filepath.Ext(f.DisplayPath()))
+		if videoExts[ext] && (bestVideo == nil || f.Length() > bestVideo.Length()) {
+			bestVideo = f
+		}
+	}
+	if bestVideo != nil {
+		return bestVideo
+	}
+	return best
+}
+
+// cacheMetainfo persists the torrent's metainfo under dataDir so a later
+// magnet re-add (resume / engine restart) skips the BEP9 metadata fetch.
+func (s *server) cacheMetainfo(hash string, t *torrent.Torrent) {
+	mi := t.Metainfo()
+	dir := filepath.Join(s.dataDir, "metainfo")
+	tmp := filepath.Join(dir, hash+".torrent.tmp")
+	f, err := os.Create(tmp)
+	if err != nil {
+		return
+	}
+	if err := mi.Write(f); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return
+	}
+	os.Rename(tmp, filepath.Join(dir, hash+".torrent"))
+}
+
+// deactivate drops the torrent from the client and closes its storage
+// (which flushes/closes the bolt piece-completion DB, releasing its file
+// lock so a resume can reopen it). Files stay on disk. This is the pause
+// mechanism: anacrolix has no true pause, so pause = drop + re-add on
+// resume, with completion state making the re-add continue where it left
+// off instead of re-downloading.
+func (e *entry) deactivate() {
+	e.mu.Lock()
+	t, store, done := e.t, e.store, e.done
+	e.t = nil
+	e.store = nil
+	e.selected = nil
+	e.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+	if t != nil {
+		t.Drop()
+	}
+	if store != nil {
+		store.Close()
+	}
+}
+
+func (e *entry) infoResponse() addResponse {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return addResponse{
+		InfoHash: e.hash,
+		Name:     e.name,
+		FileName: e.fileName,
+		FileSize: e.fileSize,
+		Files:    e.files,
+	}
+}

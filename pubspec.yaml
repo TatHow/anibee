@@ -1,7 +1,7 @@
 name: anibee
 description: "aniBee — personal iOS anime app. Miruro-linked, AniList-powered."
 publish_to: 'none'
-version: 0.2.38+42
+version: 0.2.39+43
 
 environment:
   sdk: ^3.13.5
@@ -90,16 +90,10 @@ dependencies:
   #   lib/services/cast_service.dart (mockable).
   flutter_chrome_cast: 1.2.9
 
-  # 0.2.36: P2P torrent streaming (Nyaa + AnimeTosho, no debrid).
-  # Pure-Dart BitTorrent engine — no native deps, no Podfile /
-  # Xcode changes. See lib/services/torrent_service.dart for the
-  # verified workarounds (never pause()/resume(), poll progress,
-  # runZonedGuarded + timeout around start()).
-  dtorrent_task_v2: ^0.6.0
-
-  # Direct dep (also a dtorrent transitive): torrent_service.dart
-  # decodes magnet metadata with it (BEP 9 info dict).
-  b_encode_decode: ^1.0.5
+  # 0.2.39: P2P torrent engine is anacrolix/torrent (Go), gomobile-
+  # bound into ios/EnginePackage by CI — no Dart torrent package.
+  # It replaced pure-Dart dtorrent_task_v2, which phone-proved
+  # unable to connect to peers. See engine/ + torrent_service.dart.
 
 dev_dependencies:
   flutter_test:
@@ -110,17 +104,9 @@ dev_dependencies:
 # media_kit_video is vendored (packages/media_kit_video) — the ZoroX fork
 # with the iOS frame-export tap that feeds the PiP plugin. Byte-identical
 # to pub.dev 2.0.1 except that tap (see packages/media_kit_video/FORK.md).
-# dtorrent_task_v2 is vendored (packages/dtorrent_task_v2) — stock 0.6.0
-# hangs TorrentTask.start() forever when LSD multicast send fails (iOS
-# without the multicast entitlement): infinite retry before DHT/tracker
-# announce, so no peer is ever found. Patches are marked "AniBee patch"
-# in the vendored sources (LSD retry cap + non-blocking LSD/DHT start,
-# incoming-peer dedup fix). See packages/dtorrent_task_v2/FORK.md.
 dependency_overrides:
   media_kit_video:
     path: packages/media_kit_video
-  dtorrent_task_v2:
-    path: packages/dtorrent_task_v2
 
 flutter:
   uses-material-design: true

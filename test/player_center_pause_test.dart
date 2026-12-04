@@ -208,7 +208,9 @@ void main() {
     await pumpPlayer(tester);
     final bool initiallyPlaying = trailer.player.state.playing;
     playerState(tester).hideControlsForTest();
+    // Controls fade out over 200ms (0.2.39) before unmounting.
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(playerState(tester).controlsVisibleForTest, isFalse);
     // The button is not in the tree while the overlay is hidden.
     expect(find.byTooltip('Pause'), findsNothing);

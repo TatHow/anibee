@@ -41,7 +41,7 @@ void main() async {
   );
 }
 
-class AniBeeApp extends StatelessWidget {
+class AniBeeApp extends StatefulWidget {
   const AniBeeApp({
     super.key,
     required this.store,
@@ -54,24 +54,53 @@ class AniBeeApp extends StatelessWidget {
   final AppServices services;
 
   @override
+  State<AniBeeApp> createState() => _AniBeeAppState();
+}
+
+class _AniBeeAppState extends State<AniBeeApp> {
+  late int _accentIndex = widget.store.accentIndex;
+  late ThemeMode _themeMode = widget.store.themeMode;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  /// 0.2.39 motion/jank: only accent + theme mode rebuild the
+  /// MaterialApp. The old root ListenableBuilder rebuilt the
+  /// whole app (incl. pushed Detail/Player routes) on EVERY
+  /// store notify — download progress ticks included.
+  void _onStoreChanged() {
+    if (widget.store.accentIndex != _accentIndex ||
+        widget.store.themeMode != _themeMode) {
+      setState(() {
+        _accentIndex = widget.store.accentIndex;
+        _themeMode = widget.store.themeMode;
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: store,
-      builder: (BuildContext context, Widget? _) {
-        final Color accent = kAccentOptions[store.accentIndex].color;
-        return MaterialApp(
-          title: 'AniBee',
-          debugShowCheckedModeBanner: false,
-          theme: AppTheme.light(accent),
-          darkTheme: AppTheme.dark(accent),
-          themeMode: store.themeMode,
-          home: _RootGate(
-            store: store,
-            configService: configService,
-            services: services,
-          ),
-        );
-      },
+    final Color accent = kAccentOptions[_accentIndex].color;
+    return MaterialApp(
+      title: 'AniBee',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(accent),
+      darkTheme: AppTheme.dark(accent),
+      themeMode: _themeMode,
+      home: _RootGate(
+        store: widget.store,
+        configService: widget.configService,
+        services: widget.services,
+      ),
     );
   }
 }

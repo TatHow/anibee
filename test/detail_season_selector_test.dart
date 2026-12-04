@@ -323,6 +323,9 @@ void main() {
       );
       await tester.pump();
     }
+    // Season swap crossfades episodes (0.2.39): let the outgoing
+    // S1 grid finish fading before asserting it is gone.
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('001-025'), findsOneWidget);
     expect(find.text('100'), findsNothing);
     expect(find.text('25'), findsOneWidget);
@@ -335,6 +338,7 @@ void main() {
       );
       await tester.pump();
     }
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('001-100'), findsOneWidget);
   });
 
@@ -362,6 +366,8 @@ void main() {
         await tester.pump();
       }
       expect(find.text('001-025'), findsOneWidget);
+      // Let the season crossfade finish so only S2 cells remain.
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('1'));
       for (int i = 0; i < 20; i++) {
         if (requested.any(

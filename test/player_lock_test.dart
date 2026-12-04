@@ -259,7 +259,9 @@ void main() {
     await settleRealTime(tester);
     await tester.pump(const Duration(milliseconds: 200));
     expect(playerState(tester).seekFlashVisibleForTest, isTrue);
-    expect(find.text('-10 s'), findsOneWidget);
+    // Icon-only seek badge (0.2.39): no "-10 s" text.
+    expect(find.byIcon(Icons.replay_10_rounded), findsOneWidget);
+    expect(find.text('-10 s'), findsNothing);
     expect(playerState(tester).controlsLockedForTest, isTrue);
     expect(playerState(tester).controlsVisibleForTest, isFalse);
 
@@ -269,7 +271,8 @@ void main() {
     await tester.tapAt(const Offset(700, 300));
     await settleRealTime(tester);
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('+10 s'), findsOneWidget);
+    expect(find.byIcon(Icons.forward_10_rounded), findsOneWidget);
+    expect(find.text('+10 s'), findsNothing);
     expect(playerState(tester).controlsLockedForTest, isTrue);
     expect(playerState(tester).controlsVisibleForTest, isFalse);
     await flushTimers(tester);

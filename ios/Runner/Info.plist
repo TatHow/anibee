@@ -19,7 +19,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock AniBee with Face ID when App Lock is on.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>AniBee uses the local network to find Cast-enabled TVs on your Wi-Fi.</string>
+	<string>AniBee uses the local network to find Cast-enabled TVs on your Wi-Fi and to connect to torrent peers for streaming.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_CC1AD845._googlecast._tcp</string>

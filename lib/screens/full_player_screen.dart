@@ -1531,7 +1531,21 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
         _currentEpisode = previous;
         _resolving = false;
       });
-      _snack('Could not find sources for episode ${episode.number}');
+      // Torrent mode (2.4.2): the next episode's top-seeded torrent
+      // auto-pick found nothing that would start — say so plainly
+      // (English) and resume the previous episode instead of
+      // leaving the player paused/stuck at the episode end. The
+      // user can still pick manually from the Torrent tab list.
+      if (_currentStream?.isTorrent ?? false) {
+        _snack(
+          'No torrent found for episode ${episode.number} — '
+          'choose one from the torrent list.',
+        );
+      } else {
+        _snack('Could not find sources for episode ${episode.number}');
+      }
+      unawaited(_player.play());
+      _pokeControls();
       return;
     }
     _currentStream = stream;

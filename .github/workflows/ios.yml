@@ -62,6 +62,14 @@ jobs:
           cache: true
           cache-dependency-path: engine/go.mod
 
+      # Engine unit tests (loopback only, no swarm): config tuning +
+      # API surface. Same tags as the gomobile bind below so the
+      # tested code is the shipped code.
+      - name: Test Go Torrent Engine
+        run: |
+          cd engine
+          go test -tags "nosqlite nowebtorrent purego_utp" ./...
+
       # Must fail the build loudly: Runner links Engine.xcframework, so a
       # missing/failed bind can never produce a working IPA. No
       # continue-on-error here. gobind is installed alongside gomobile

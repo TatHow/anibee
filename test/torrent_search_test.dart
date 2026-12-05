@@ -503,4 +503,54 @@ void main() {
       expect(sorted.first.downloads, 50);
     });
   });
+
+  group('2.4.2 torrent next-episode auto-pick', () {
+    test('picks the highest-seeder result at the same quality', () {
+      final List<TorrentResult> picks =
+          TorrentSearchService.autoPickCandidates(<TorrentResult>[
+            result(title: '[A] Show - 02 [1080p]', seeders: 12),
+            result(title: '[B] Show - 02 [1080p]', seeders: 340),
+            result(title: '[C] Show - 02 [1080p]', seeders: 45),
+          ]);
+      expect(picks.first.title, contains('[B]'));
+      expect(picks.first.seeders, 340);
+      // Fallback candidates follow in seeder order.
+      expect(picks[1].seeders, 45);
+      expect(picks[2].seeders, 12);
+    });
+
+    test('2160p first within healthy seeders, thin 4K below healthy', () {
+      final List<TorrentResult> picks =
+          TorrentSearchService.autoPickCandidates(<TorrentResult>[
+            result(title: '[A] Show - 02 [1080p]', seeders: 900),
+            result(title: '[B] Show - 02 [2160p]', seeders: 20),
+            result(title: '[C] Show - 02 [2160p]', seeders: 2),
+          ]);
+      expect(picks.first.title, contains('[B]'));
+      expect(picks.last.title, contains('[C]'));
+    });
+
+    test('0-seeder results never auto-pick; empty stays empty', () {
+      expect(
+        TorrentSearchService.autoPickCandidates(<TorrentResult>[
+          result(title: '[A] Show - 02 [1080p]', seeders: 0),
+        ]),
+        isEmpty,
+      );
+      expect(
+        TorrentSearchService.autoPickCandidates(const <TorrentResult>[]),
+        isEmpty,
+      );
+    });
+
+    test('candidates are capped for the fallback chain', () {
+      final List<TorrentResult> picks =
+          TorrentSearchService.autoPickCandidates(<TorrentResult>[
+            for (int i = 0; i < 6; i++)
+              result(title: '[G$i] Show - 02 [1080p]', seeders: 100 - i),
+          ]);
+      expect(picks.length, 3);
+      expect(picks.first.seeders, 100);
+    });
+  });
 }

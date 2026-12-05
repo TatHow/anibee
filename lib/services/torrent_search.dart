@@ -664,6 +664,20 @@ class TorrentSearchService {
     return kept;
   }
 
+  /// Candidates for torrent next-episode autoplay (2.4.2): the
+  /// top-seeded result first — highest seeders within the existing
+  /// sort (healthy-seeder band first, then 2160p-first quality,
+  /// then seeders desc; 0-seeder rows never auto-pick). Up to [max]
+  /// are returned so the caller can fall through to the next
+  /// candidate when the top one fails to start, instead of getting
+  /// stuck. Re-sorts defensively: callers may hand in raw results.
+  static List<TorrentResult> autoPickCandidates(
+    List<TorrentResult> results, {
+    int max = 3,
+  }) {
+    return sortResults(results, false).take(max).toList();
+  }
+
   /// Parse an RSS pubDate ("Mon, 30 Nov 2026 17:25:50 -0000").
   /// HttpDate only accepts GMT; Nyaa sends -0000, so fall back to a
   /// manual parse (treated as UTC — pubDate is only a sort key).

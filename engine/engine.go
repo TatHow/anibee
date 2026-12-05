@@ -30,9 +30,10 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
+	"golang.org/x/time/rate"
 )
 
-const version = "anibee-engine/1.1.0 (anacrolix/torrent v1.64.0)"
+const version = "anibee-engine/1.2.0 (anacrolix/torrent v1.64.0)"
 
 // Version returns the engine version string.
 func Version() string { return version }
@@ -42,13 +43,17 @@ func Version() string { return version }
 // registered either way, so Dart can keep polling status and re-POST.
 const metadataTimeout = 90 * time.Second
 
-// headPriorityBytes is how much of the selected file's head gets raised
-// piece priority on add, so playback can start before the reader's own
-// readahead priorities take over.
+// headPriorityBytes is the minimum amount of the selected file's head
+// that gets raised piece priority on add, so playback can start before
+// the reader's own readahead priorities take over. headPieceCount
+// widens it for large-piece torrents (see there).
 const headPriorityBytes = 16 << 20
 
-// streamReadahead is the reader readahead for /stream.
-const streamReadahead = 16 << 20
+// streamReadahead is the reader readahead for /stream. 32 MiB (2.4.2,
+// was 16): a wider playhead window keeps more pieces in flight from
+// the connected seeders instead of collapsing throughput onto the
+// few pieces immediately ahead of the player.
+const streamReadahead = 32 << 20
 
 var global struct {
 	sync.Mutex
@@ -89,51 +94,7 @@ func Start(dataDir string) (int64, error) {
 		return 0, err
 	}
 
-	cfg := torrent.NewDefaultClientConfig()
-	cfg.DataDir = abs
-	cfg.ListenPort = 0 // random free port for peer connections
-	// BEP14 LSD stays OFF: cfg.LocalServiceDiscovery is nil, which disables
-	// it. LSD uses multicast, which on iOS needs the restricted
-	// com.apple.developer.networking.multicast entitlement that this
-	// sideloaded app does not have; multicast socket failures crashed the
-	// previous engine on the phone. DHT + trackers + PEX carry discovery.
-	cfg.LocalServiceDiscovery = nil
-	// UPnP port forwarding also discovers via SSDP multicast: same iOS
-	// entitlement problem, and a phone behind NAT gains little from it.
-	cfg.NoDefaultPortForwarding = true
-	cfg.DisablePEX = false
-	cfg.NoDHT = false
-	cfg.DisableWebtorrent = true
-	// 0.2.41 speed tuning ("22 peers hein lekin 2,8kb hein"): the
-	// phone-sized defaults below are RAISED, not anacrolix's own
-	// defaults. Diagnosis: 22 connected peers at ~3 KB/s means the
-	// swarm is mostly leechers (or peers choking us) — peer COUNT
-	// was never the bottleneck, finding the few seeders was. More
-	// parallel connections (established + half-open) give the
-	// client more chances to find an unchoked seeder, and a higher
-	// high-water mark keeps the peer pool large enough to choose
-	// from. One active torrent at a time, so the extra sockets
-	// stay bounded; a phone handles 80 established conns fine.
-	// Request stealing already runs at zero grace (anacrolix
-	// default StealRequestGrace = 0), so a slow peer loses its
-	// requests to a faster one immediately — nothing to tune
-	// there. Upload stays on while downloading (tit-for-tat needs
-	// it: a client that uploads nothing gets choked by everyone);
-	// Seed stays false (no seeding after completion).
-	cfg.EstablishedConnsPerTorrent = 80
-	cfg.HalfOpenConnsPerTorrent = 40
-	cfg.TotalHalfOpenConns = 160
-	cfg.TorrentPeersHighWater = 500
-	cfg.TorrentPeersLowWater = 50
-	// Upload while downloading (tit-for-tat, default), but no obligation to
-	// keep seeding after completion: cfg.Seed stays false.
-	cfg.Seed = false
-	cfg.HTTPUserAgent = "anibee-engine/1.1.0"
-	// Respect HTTP_PROXY/HTTPS_PROXY env for tracker announces and web
-	// seeds. Absent on iOS (direct connections there); present in dev/CI
-	// environments that only allow proxied egress.
-	cfg.HTTPProxy = http.ProxyFromEnvironment
-	cfg.Slogger = slog.New(slog.DiscardHandler)
+	cfg := newClientConfig(abs)
 
 	client, err := torrent.NewClient(cfg)
 	if err != nil {
@@ -157,6 +118,88 @@ func Start(dataDir string) (int64, error) {
 	go s.httpSrv.Serve(ln)
 	global.srv = s
 	return s.port, nil
+}
+
+// newClientConfig builds the anacrolix client config. Split out of
+// Start so the tuning is unit-testable (config_test.go).
+//
+// Speed history:
+//   - 0.2.41 ("22 peers hein lekin 2,8kb hein"): that swarm was
+//     mostly leechers (~1 seeder), so connection limits were raised
+//     to find the few seeders faster.
+//   - 2.4.2 ("39 seeders hein" but 33 KB/s with 32 seeders connected,
+//     Princess Mononoke 1080p BluRay): peer count was NOT the
+//     bottleneck — 32 actual seeders were connected and throughput
+//     still collapsed. The same phone/network streams at 12 MiB/s
+//     in Seanime and AniBee itself once hit 11.9 MB/s, so the
+//     network is not it either. This aligns the remaining knobs
+//     with Seanime's iOS client (internal/torrentstream/client.go)
+//     and removes request-pipeline stalls:
+//     * DisableIPv6: Seanime forces this on iOS/Android. With IPv6
+//       on, DHT/trackers hand us IPv6 peer addresses; on networks
+//       with broken/black-holed IPv6 those dials hang in half-open
+//       slots and "connected" IPv6 peers can trickle, while the
+//       fast IPv4 seeders never get slots.
+//     * DialRateLimiter 20/s (Seanime acceleratedStartup; anacrolix
+//       default is 10/s): reach the good seeders sooner.
+//     * StealRequestGrace 1s (anacrolix default 0): with zero grace
+//       a request can migrate between peers several times inside
+//       one round-trip; each migration is a Cancel that usually
+//       arrives too late, so the chunk lands anyway and is thrown
+//       away as wasted while the stealer re-requests it. Across 32
+//       seeders on a high-latency path that thrash burns the very
+//       throughput it is trying to win. 1s gives each holder one
+//       uninterrupted attempt; a genuinely slow peer still loses
+//       its requests after the grace.
+//     * MaxUnverifiedBytes 64→128 MiB and PieceHashersPerTorrent
+//       2→4: large-piece BluRay torrents must not pause requesting
+//       while a backlog of downloaded pieces waits to be hashed.
+//     * No download/upload rate limiters (defaults stay unlimited):
+//       upload while downloading is tit-for-tat fuel; capping it
+//       gets us choked. Seed stays false (no seeding obligation
+//       after completion — Dart drops/purges streamed torrents).
+func newClientConfig(dataDir string) *torrent.ClientConfig {
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = dataDir
+	cfg.ListenPort = 0 // random free port for peer connections
+	// BEP14 LSD stays OFF: cfg.LocalServiceDiscovery is nil, which disables
+	// it. LSD uses multicast, which on iOS needs the restricted
+	// com.apple.developer.networking.multicast entitlement that this
+	// sideloaded app does not have; multicast socket failures crashed the
+	// previous engine on the phone. DHT + trackers + PEX carry discovery.
+	cfg.LocalServiceDiscovery = nil
+	// UPnP port forwarding also discovers via SSDP multicast: same iOS
+	// entitlement problem, and a phone behind NAT gains little from it.
+	cfg.NoDefaultPortForwarding = true
+	cfg.DisablePEX = false
+	cfg.NoDHT = false
+	cfg.DisableWebtorrent = true
+	// Seanime forces DisableIPv6 on iOS/Android; see the 2.4.2 note
+	// above. IPv4 DHT/trackers/PEX carry discovery on the phone.
+	cfg.DisableIPv6 = true
+	// One active torrent at a time, so the extra sockets stay
+	// bounded; a phone handles 80 established conns fine.
+	cfg.EstablishedConnsPerTorrent = 80
+	cfg.HalfOpenConnsPerTorrent = 40
+	cfg.TotalHalfOpenConns = 160
+	cfg.TorrentPeersHighWater = 500
+	cfg.TorrentPeersLowWater = 50
+	cfg.DialRateLimiter = rate.NewLimiter(20, 20)
+	cfg.StealRequestGrace = time.Second
+	cfg.MaxUnverifiedBytes = 128 << 20
+	cfg.PieceHashersPerTorrent = 4
+	// Upload while downloading (tit-for-tat, default), but no obligation to
+	// keep seeding after completion: cfg.Seed stays false.
+	cfg.Seed = false
+	cfg.NoUpload = false
+	cfg.DownloadRateLimiter = nil // unlimited
+	cfg.HTTPUserAgent = "anibee-engine/1.2.0"
+	// Respect HTTP_PROXY/HTTPS_PROXY env for tracker announces and web
+	// seeds. Absent on iOS (direct connections there); present in dev/CI
+	// environments that only allow proxied egress.
+	cfg.HTTPProxy = http.ProxyFromEnvironment
+	cfg.Slogger = slog.New(slog.DiscardHandler)
+	return cfg
 }
 
 // Stop shuts down the HTTP server and the torrent client. Downloaded files
@@ -457,20 +500,48 @@ func (s *server) watchMetadata(e *entry, t *torrent.Torrent, metaReady, done cha
 	close(metaReady)
 }
 
-// prioritizeHead raises priority on the selected file's first
-// headPriorityBytes (PiecePriorityNow) and its last couple of pieces
+// headPieceCount is how many of the selected file's first pieces get
+// PiecePriorityNow: at least headPriorityBytes worth, but also at
+// least 16 pieces (capped at 64 MiB worth). A fixed 16 MiB window on
+// a 4 MiB-piece BluRay torrent is only 4 pieces — every connected
+// seeder's requests concentrate on those few pieces and throughput
+// collapses to whatever they deliver, however many seeders are
+// connected (2.4.2: 32 seeders, 33 KB/s). A minimum piece count
+// keeps enough distinct pieces in flight to use the swarm.
+func headPieceCount(pieceLength int64, totalPieces int) int {
+	if pieceLength <= 0 || totalPieces <= 0 {
+		return 0
+	}
+	byBytes := int((headPriorityBytes + pieceLength - 1) / pieceLength)
+	n := byBytes
+	if n < 16 {
+		n = 16
+	}
+	if maxByCap := int((64 << 20) / pieceLength); maxByCap >= 1 && n > maxByCap {
+		n = maxByCap
+	}
+	if n > totalPieces {
+		n = totalPieces
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// prioritizeHead raises priority on the selected file's head pieces
+// (PiecePriorityNow, see headPieceCount) and its last couple of pieces
 // (PiecePriorityHigh, for mp4 moov-at-end / mkv cues), so playback can
-// start and seek metadata is present early. The /stream reader's
+// start and seek metadata is present early. The rest of the file stays
+// PiecePriorityNormal, so the engine still fetches broadly — the head
+// is first, not the only thing requested. The /stream reader's
 // responsive readahead handles the playhead from there.
 func prioritizeHead(f *torrent.File, pieceLength int64) {
 	if pieceLength <= 0 {
 		return
 	}
-	headPieces := int((headPriorityBytes + pieceLength - 1) / pieceLength)
-	if headPieces < 1 {
-		headPieces = 1
-	}
 	total := f.EndPieceIndex() - f.BeginPieceIndex()
+	headPieces := headPieceCount(pieceLength, total)
 	i := 0
 	for p := range f.Pieces() {
 		switch {

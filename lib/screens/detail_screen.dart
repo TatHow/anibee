@@ -848,9 +848,17 @@ class _DetailScreenState extends State<DetailScreen> {
     return session;
   }
 
-  /// In-player episode switch while in torrent mode: search torrents
-  /// for the new episode and stream the best result. Returns null
-  /// when nothing matched — the player shows its error state.
+  /// In-player episode switch while in torrent mode (Next button,
+  /// autoplay at episode end, episode picker): search torrents for
+  /// the new episode and auto-play the TOP-SEEDED result (2.4.2 —
+  /// highest seeders within the existing quality sort, 2160p first
+  /// among healthy swarms, 0-seeders hidden), without making the
+  /// user pick from the list. If the top candidate fails to start,
+  /// fall through to the next candidates. Returns null when no
+  /// torrent was found / none would start — the player then shows
+  /// "No torrent found for episode N" and resumes the previous
+  /// episode instead of getting stuck. Manual selection from the
+  /// Torrent tab list is unchanged.
   Future<ResolvedStream?> _resolveTorrentEpisode(Episode episode) async {
     final TorrentSearchOutcome outcome;
     if (_anime.isMovie) {
@@ -865,48 +873,53 @@ class _DetailScreenState extends State<DetailScreen> {
         season: _anime.seasonNumber,
       );
     }
-    if (outcome.results.isEmpty) return null;
-    final TorrentResult result = outcome.results.first;
-    final String? local = await _services.torrents.localFileUrl(
-      result.infoHash,
-    );
-    if (local != null) {
-      return ResolvedStream(
-        url: local,
-        label: 'Torrent • Downloaded',
-        source: 'Torrent',
-        torrentInfoHash: result.infoHash,
-        torrentMagnet: result.magnet,
-        torrentUrl: result.torrentUrl,
-        torrentTitle: result.title,
-        torrentSource: result.source,
-        torrentSeeders: result.seeders,
-        torrentSizeBytes: result.sizeBytes,
+    final List<TorrentResult> candidates =
+        TorrentSearchService.autoPickCandidates(outcome.results);
+    for (final TorrentResult result in candidates) {
+      final String? local = await _services.torrents.localFileUrl(
+        result.infoHash,
       );
+      if (local != null) {
+        return ResolvedStream(
+          url: local,
+          label: 'Torrent • Downloaded',
+          source: 'Torrent',
+          torrentInfoHash: result.infoHash,
+          torrentMagnet: result.magnet,
+          torrentUrl: result.torrentUrl,
+          torrentTitle: result.title,
+          torrentSource: result.source,
+          torrentSeeders: result.seeders,
+          torrentSizeBytes: result.sizeBytes,
+        );
+      }
+      try {
+        final TorrentSession session = await _services.torrents.startStreaming(
+          result,
+          animeId: _anime.id,
+          anilistId: _anime.anilistId,
+          episodeNumber: _anime.isMovie ? null : episode.number,
+          seasonNumber: _anime.seasonNumber,
+        );
+        return ResolvedStream(
+          url: _services.torrents.streamUrlFor(session),
+          label: 'Torrent ${result.qualityBadge} • ${result.title}',
+          source: 'Torrent',
+          torrentInfoHash: result.infoHash,
+          torrentMagnet: result.magnet,
+          torrentUrl: result.torrentUrl,
+          torrentTitle: result.title,
+          torrentSource: result.source,
+          torrentSeeders: result.seeders,
+          torrentSizeBytes: result.sizeBytes,
+        );
+      } on TorrentException {
+        // Top candidate would not start (dead swarm despite the
+        // tracker-reported seeders) — try the next one.
+        continue;
+      }
     }
-    try {
-      final TorrentSession session = await _services.torrents.startStreaming(
-        result,
-        animeId: _anime.id,
-        anilistId: _anime.anilistId,
-        episodeNumber: _anime.isMovie ? null : episode.number,
-        seasonNumber: _anime.seasonNumber,
-      );
-      return ResolvedStream(
-        url: _services.torrents.streamUrlFor(session),
-        label: 'Torrent ${result.qualityBadge} • ${result.title}',
-        source: 'Torrent',
-        torrentInfoHash: result.infoHash,
-        torrentMagnet: result.magnet,
-        torrentUrl: result.torrentUrl,
-        torrentTitle: result.title,
-        torrentSource: result.source,
-        torrentSeeders: result.seeders,
-        torrentSizeBytes: result.sizeBytes,
-      );
-    } on TorrentException {
-      return null;
-    }
+    return null;
   }
 
   Future<void> _openPlayerWithStream({

@@ -451,8 +451,8 @@ class TorrentService {
       if (e is TorrentException) rethrow;
       debugPrint('Torrent engine POST $path failed: $e');
       throw const TorrentException(
-        'Torrent could not start — peers se connect nahi ho paya. '
-        'Dobara try karo, ya dusri release chuno.',
+        'Torrent could not start — could not connect to peers. '
+        'Try again, or choose a different release.',
       );
     }
     Map<String, dynamic> json = <String, dynamic>{};
@@ -465,8 +465,8 @@ class TorrentService {
         'Torrent engine POST $path → ${resp.statusCode}: ${resp.body}',
       );
       throw const TorrentException(
-        'Torrent could not start — peers se connect nahi ho paya. '
-        'Dobara try karo, ya dusri release chuno.',
+        'Torrent could not start — could not connect to peers. '
+        'Try again, or choose a different release.',
       );
     }
     return json;
@@ -594,7 +594,7 @@ class TorrentService {
         'deleteFiles': false,
       });
       throw const TorrentException(
-        'Is torrent mein video file nahi mili — dusri release chuno.',
+        'No video file found in this torrent — choose a different release.',
       );
     }
     final TorrentSession session = TorrentSession(
@@ -710,16 +710,16 @@ class TorrentService {
           elapsed >= _zeroPeerLimit) {
         await stopSession();
         throw const TorrentException(
-          'No peers found — trackers/DHT se koi peer nahi mila '
-          '(60s). Dobara try karo, ya dusri release chuno.',
+          'No peers found — no peer found via trackers/DHT '
+          '(60s). Try again, or choose a different release.',
         );
       }
       if (elapsed >= _bufferLimit) {
         await stopSession();
         throw TorrentException(
-          'Peers connect nahi ho paye — found ${p.peersFound} · '
+          'Could not connect to peers — found ${p.peersFound} · '
           'connected ${p.peers} · ${p.percentLabel} buffered. '
-          'Dobara try karo, ya dusri release chuno.',
+          'Try again, or choose a different release.',
         );
       }
       if (p.peers == 0 && p.downloadedBytes == 0) {
@@ -749,15 +749,15 @@ class TorrentService {
       final int secs = elapsed.inSeconds;
       if (session.maxPeersFound == 0 && elapsed >= _zeroPeerLimit) {
         const String reason =
-            'No peers found — trackers/DHT se koi peer nahi mila '
-            '(60s). Dobara try karo, ya dusri release chuno.';
+            'No peers found — no peer found via trackers/DHT '
+            '(60s). Try again, or choose a different release.';
         await _failDownload(session, reason);
         throw const TorrentException(reason);
       }
       if (elapsed >= _bufferLimit) {
         final String reason =
-            'Peers connect nahi ho paye — found ${p.peersFound} · '
-            'connected 0. Dobara try karo, ya dusri release chuno.';
+            'Could not connect to peers — found ${p.peersFound} · '
+            'connected 0. Try again, or choose a different release.';
         await _failDownload(session, reason);
         throw TorrentException(reason);
       }
@@ -849,8 +849,8 @@ class TorrentService {
         _failDownload(
           session,
           zeroPeers
-              ? 'No peers found — trackers/DHT se koi peer nahi mila.'
-              : 'Peers connect nahi ho paye — found ${p.peersFound} · '
+              ? 'No peers found — no peer found via trackers/DHT.'
+              : 'Could not connect to peers — found ${p.peersFound} · '
                     'connected 0.',
         ),
       );

@@ -4,6 +4,7 @@ import 'package:reicon_flutter/reicon_flutter.dart';
 import '../models.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import 'cached_poster_image.dart';
 import 'motion.dart';
 import 'poster.dart';
 import 'reicon_icon.dart';
@@ -97,51 +98,16 @@ class EpisodeCard extends StatelessWidget {
                                     children: <Widget>[
                                       PosterArt(anime: anime, showTitle: false),
                                       if (episode.thumbnailUrl != null)
-                                        Image.network(
-                                          episode.thumbnailUrl!,
+                                        CachedPosterImage(
+                                          url: episode.thumbnailUrl!,
                                           fit: BoxFit.cover,
                                           // 104x82 thumb: decode ~312px
                                           // wide (3x), not full still.
                                           cacheWidth: 312,
-                                          gaplessPlayback: true,
-                                          frameBuilder:
-                                              (
-                                                BuildContext context,
-                                                Widget child,
-                                                int? frame,
-                                                bool wasSynchronouslyLoaded,
-                                              ) {
-                                                if (wasSynchronouslyLoaded) {
-                                                  return child;
-                                                }
-                                                return AnimatedOpacity(
-                                                  opacity: frame == null
-                                                      ? 0
-                                                      : 1,
-                                                  duration: AppMotion.enter,
-                                                  curve: AppMotion.enterCurve,
-                                                  child: child,
-                                                );
-                                              },
-                                          loadingBuilder:
-                                              (
-                                                BuildContext context,
-                                                Widget child,
-                                                ImageChunkEvent? progress,
-                                              ) {
-                                                if (progress == null) {
-                                                  return child;
-                                                }
-                                                return const SizedBox.shrink();
-                                              },
-                                          errorBuilder:
-                                              (
-                                                BuildContext context,
-                                                Object error,
-                                                StackTrace? stackTrace,
-                                              ) {
-                                                return const SizedBox.shrink();
-                                              },
+                                          // No shimmer here: the poster
+                                          // underneath already shows
+                                          // while the thumb loads.
+                                          showShimmer: false,
                                         ),
                                     ],
                                   ),

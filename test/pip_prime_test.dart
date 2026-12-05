@@ -150,7 +150,7 @@ void main() {
       // The raw PGPegasusErrorDomain dump must never be the message.
       expect(
         state.pipFailedMessageForTest as String,
-        'PiP nahi khula — dobara try karo.',
+        'PiP did not open — try again.',
       );
       expect(
         state.pipFailedMessageForTest as String,

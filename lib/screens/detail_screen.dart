@@ -379,7 +379,7 @@ class _DetailScreenState extends State<DetailScreen> {
     if (!mounted) return;
     if (next == null) {
       setState(() => _selectingSeason = false);
-      TopNotification.show(context, 'Season load nahi hua — dobara try karo.');
+      TopNotification.show(context, 'Season failed to load — try again.');
       return;
     }
     // 0.2.30: carry the chain position into the new entry — the
@@ -1034,8 +1034,8 @@ class _DetailScreenState extends State<DetailScreen> {
       // 0.2.11: Wi-Fi-only blocked the start on mobile data.
       TopNotification.show(
         context,
-        'Wi-Fi only on hai — mobile data pe download nahi hoga.',
-        detail: 'Wi-Fi pe aate hi dobara tap karo.',
+        'Wi-Fi only is on — downloads will not work on mobile data.',
+        detail: 'Tap again once you are on Wi-Fi.',
       );
     }
   }
@@ -1587,7 +1587,7 @@ class _DetailScreenState extends State<DetailScreen> {
                             children: <Widget>[
                               Expanded(
                                 child: Text(
-                                  'Seasons load nahi hue — dobara try karo.',
+                                  'Seasons failed to load — try again.',
                                   style: TextStyle(
                                     color: secondaryText,
                                     fontSize: 13,
@@ -1624,7 +1624,7 @@ class _DetailScreenState extends State<DetailScreen> {
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                'Seasons load ho rahe hain…',
+                                'Loading seasons…',
                                 style: TextStyle(
                                   color: secondaryText,
                                   fontSize: 13,
@@ -1667,7 +1667,7 @@ class _DetailScreenState extends State<DetailScreen> {
                           compact: true,
                           icon: Icons.schedule_rounded,
                           title: 'No episodes yet',
-                          body: 'Episode aate hi torrent links yahan dikhenge.',
+                          body: 'Torrent links will appear here once episodes are available.',
                         )
                       : TorrentSection(
                           // Torrent Stream tab (0.2.37): the 0.2.36 torrent

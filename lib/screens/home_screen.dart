@@ -8,6 +8,7 @@ import '../models.dart';
 import '../services/airing_notifications.dart';
 import '../services/airing_service.dart';
 import '../services/anilist_service.dart';
+import '../services/poster_cache.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/motion.dart';
@@ -101,6 +102,9 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     unawaited(_loadMovies());
     unawaited(_loadAiring());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _precacheHomePosters();
+    });
     _wasConnected = widget.store.anilistConnected;
     widget.store.addListener(_onStoreChanged);
     _countdownTimer = Timer.periodic(const Duration(minutes: 1), (Timer t) {
@@ -248,12 +252,29 @@ class _HomeScreenState extends State<HomeScreen> {
     return list;
   }
 
+  /// 2.4.1: warm the disk cache for the posters Home is about to
+  /// show (hero + grid catalogue), so a cold launch doesn't meet
+  /// every poster as a fresh download. No-op for posters that are
+  /// already cached.
+  void _precacheHomePosters() {
+    final List<String> urls = <String>[
+      for (final Anime anime in _catalogue)
+        if (anime.posterUrl != null) anime.posterUrl!,
+    ];
+    unawaited(PosterCache.instance.precacheUrls(urls));
+  }
+
   /// Live popular movies from AniList (0.2.9). A failed or empty
   /// query keeps the bundled list — the row never goes blank.
   Future<void> _loadMovies() async {
     final List<Anime> live = await widget.anilist.fetchMovies();
     if (!mounted || live.isEmpty) return;
     setState(() => _movies = live);
+    unawaited(PosterCache.instance.precacheUrls(
+      _movies
+          .where((Anime anime) => anime.posterUrl != null)
+          .map((Anime anime) => anime.posterUrl!),
+    ));
   }
 
   Future<void> _confirmClearWatchHistory() async {
@@ -653,7 +674,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         icon: Icons.movie_filter_outlined,
                         title: 'No $_genre titles here yet',
                         body:
-                            'Doosra genre try karo — yahan abhi kuch nahi hai.',
+                            'Try another genre — there is nothing here yet.',
                       )
                     : Padding(
                         key: ValueKey<String>('grid-$_tab-$_genre'),

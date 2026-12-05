@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:anibee/models.dart';
 import 'package:anibee/services/anilist_service.dart';
 import 'package:anibee/settings_store.dart';
+import 'package:anibee/widgets/cached_poster_image.dart';
 import 'package:anibee/widgets/episode_list.dart';
 import 'package:anibee/widgets/poster.dart';
 import 'package:flutter/material.dart';
@@ -176,27 +177,22 @@ void main() {
       await tester.pump();
 
       // Exactly one episode thumbnail image (EP 1's own thumbnail).
+      // 2.4.1: thumbnails come from the disk cache (CachedPosterImage),
+      // not Image.network — the widget itself is the assertion (its
+      // load is real disk I/O, which never completes under FakeAsync).
       expect(
         find.byWidgetPredicate(
           (Widget w) =>
-              w is Image &&
-              w.image is ResizeImage &&
-              (w.image as ResizeImage).imageProvider is NetworkImage &&
-              ((w.image as ResizeImage).imageProvider as NetworkImage).url ==
-                  thumbUrl,
+              w is CachedPosterImage && w.url == thumbUrl,
         ),
         findsOneWidget,
       );
       // Every card still carries the poster underneath as the
-      // fallback (3 cards → 3 poster images).
+      // fallback (3 cards → 3 poster images, also disk-cached now).
       expect(
         find.byWidgetPredicate(
           (Widget w) =>
-              w is Image &&
-              w.image is ResizeImage &&
-              (w.image as ResizeImage).imageProvider is NetworkImage &&
-              ((w.image as ResizeImage).imageProvider as NetworkImage).url ==
-                  posterUrl,
+              w is CachedPosterImage && w.url == posterUrl,
         ),
         findsNWidgets(3),
       );

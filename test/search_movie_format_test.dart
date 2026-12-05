@@ -397,7 +397,7 @@ void main() {
       // expand the box first, then its ū title renders
       // correctly (UTF-8, not "KaiyÅ«").
       await tester.tap(
-        find.text('+2 aur suggestions — dekhne ke liye tap karo'),
+        find.text('+2 more suggestions — tap to view'),
       );
       await tester.pump();
       expect(

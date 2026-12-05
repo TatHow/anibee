@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../models.dart';
+import '../services/poster_cache.dart';
 import '../theme.dart';
+import 'cached_poster_image.dart';
 import 'motion.dart';
 
 /// Real cover art (M1.1): the anime's poster from the network (AniList CDN
-/// or TMDB), cached in Flutter's in-memory ImageCache, with the gradient
+/// or TMDB), cached on disk (2.4.1) — see [PosterCache] — with the gradient
 /// art as the local fallback while loading or when offline / on error.
 class PosterArt extends StatelessWidget {
   const PosterArt({
@@ -13,11 +15,15 @@ class PosterArt extends StatelessWidget {
     required this.anime,
     this.borderRadius = 12,
     this.showTitle = true,
+    this.cache,
   });
 
   final Anime anime;
   final double borderRadius;
   final bool showTitle;
+
+  /// Test seam: defaults to [PosterCache.instance].
+  final PosterCache? cache;
 
   @override
   Widget build(BuildContext context) {
@@ -48,54 +54,22 @@ class PosterArt extends StatelessWidget {
               // laid-out width x devicePixelRatio), not the CDN's
               // full resolution — a 128 pt card was decoding a
               // ~1000 px poster, and a grid of those hitches scroll.
-              // frameBuilder fades the art in over the gradient
-              // instead of pop-in; gaplessPlayback keeps the old
-              // frame when the URL swaps (season switch).
+              // 2.4.1: the image comes from the persistent disk
+              // cache ([CachedPosterImage]) with retry + shimmer —
+              // a failed fetch no longer leaves a permanently blank
+              // gradient tile. gaplessPlayback keeps the old frame
+              // when the URL swaps (season switch).
               LayoutBuilder(
                 builder: (BuildContext context, BoxConstraints constraints) {
                   final double dpr = MediaQuery.devicePixelRatioOf(context);
                   final int? cacheWidth = constraints.maxWidth.isFinite
                       ? (constraints.maxWidth * dpr).round().clamp(64, 1600)
                       : null;
-                  return Image.network(
-                    url,
+                  return CachedPosterImage(
+                    url: url,
                     fit: BoxFit.cover,
                     cacheWidth: cacheWidth,
-                    gaplessPlayback: true,
-                    frameBuilder:
-                        (
-                          BuildContext context,
-                          Widget child,
-                          int? frame,
-                          bool wasSynchronouslyLoaded,
-                        ) {
-                          if (wasSynchronouslyLoaded) return child;
-                          return AnimatedOpacity(
-                            opacity: frame == null ? 0 : 1,
-                            duration: AppMotion.enter,
-                            curve: AppMotion.enterCurve,
-                            child: child,
-                          );
-                        },
-                    // While the poster loads (or if it fails), the
-                    // gradient underneath shows — never a blank tile.
-                    loadingBuilder:
-                        (
-                          BuildContext context,
-                          Widget child,
-                          ImageChunkEvent? progress,
-                        ) {
-                          if (progress == null) return child;
-                          return const SizedBox.shrink();
-                        },
-                    errorBuilder:
-                        (
-                          BuildContext context,
-                          Object error,
-                          StackTrace? stackTrace,
-                        ) {
-                          return const SizedBox.shrink();
-                        },
+                    cache: cache,
                   );
                 },
               ),

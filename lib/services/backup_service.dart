@@ -102,13 +102,13 @@ class BackupService {
     Map<String, dynamic> data,
   ) async {
     if (data['format'] != 'anibee-backup') {
-      return (ok: false, message: 'Ye AniBee backup file nahi hai.', lists: 0);
+      return (ok: false, message: 'This is not an AniBee backup file.', lists: 0);
     }
     final int? version = (data['version'] as num?)?.toInt();
     if (version == null) {
       return (
         ok: false,
-        message: 'Backup file ka version nahi mila.',
+        message: 'Could not find the backup file version.',
         lists: 0,
       );
     }
@@ -116,7 +116,7 @@ class BackupService {
       return (
         ok: false,
         message:
-            'Ye backup naye AniBee version ka hai — pehle app update karo.',
+            'This backup is from a newer AniBee version — update the app first.',
         lists: 0,
       );
     }
@@ -125,7 +125,7 @@ class BackupService {
     } catch (_) {
       return (
         ok: false,
-        message: 'Backup restore nahi hua — file corrupt ho sakti hai.',
+        message: 'Backup restore failed — the file may be corrupt.',
         lists: 0,
       );
     }
@@ -133,7 +133,7 @@ class BackupService {
         data['lists'] as Map<String, dynamic>? ?? <String, dynamic>{};
     return (
       ok: true,
-      message: 'Backup restore ho gaya.',
+      message: 'Backup restored.',
       lists: lists.length,
     );
   }

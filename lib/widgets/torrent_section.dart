@@ -488,7 +488,7 @@ class _TorrentSectionState extends State<TorrentSection> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Seeders ke saath links dikhenge — choose karke play karo',
+                        'Links will show with seeders — choose one to play',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -906,8 +906,8 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                               child: Text(
                                 _isMovie
                                     ? 'Searching Nyaa + AnimeTosho + AniDex…'
-                                    : 'EP ${widget.episode} ke torrents '
-                                          'dhoondh rahe hain…',
+                                    : 'Searching torrents for '
+                                          'EP ${widget.episode}…',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -1083,8 +1083,8 @@ class _SheetEmpty extends StatelessWidget {
                 ? 'Couldn\'t reach Nyaa, AnimeTosho or AniDex — '
                       'check your connection and retry.'
                 : episode == null
-                ? 'Is movie ke liye torrent nahi mila.'
-                : 'EP $episode ke liye torrent nahi mila.',
+                ? 'No torrent found for this movie.'
+                : 'No torrent found for EP $episode.',
             style: TextStyle(color: secondaryText, fontSize: 13),
           ),
           if (errors.isNotEmpty) ...<Widget>[

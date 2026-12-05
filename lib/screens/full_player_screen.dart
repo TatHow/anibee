@@ -1623,7 +1623,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// 0.2.9: the ONE short line the user ever sees when PiP fails.
   /// The raw native diagnostic (PGPegasusErrorDomain … + the diag
   /// counters) goes to the log only — never to the banner.
-  static const String _pipFailedMessage = 'PiP nahi khula — dobara try karo.';
+  static const String _pipFailedMessage = 'PiP did not open — try again.';
 
   /// Test seam: the short PiP-failure line (the raw native diagnostic
   /// must never reach the user).

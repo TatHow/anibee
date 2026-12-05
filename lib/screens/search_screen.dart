@@ -547,9 +547,9 @@ class _SearchScreenState extends State<SearchScreen> {
                         alignment: Alignment.center,
                         child: Text(
                           _suggestionsExpanded
-                              ? '↑ Kam dikhao'
-                              : '+${results.length - 3} aur suggestions — '
-                                    'dekhne ke liye tap karo',
+                              ? '↑ Show less'
+                              : '+${results.length - 3} more suggestions — '
+                                    'tap to view',
                           style: TextStyle(
                             color: accent,
                             fontSize: 11.5,
@@ -636,7 +636,7 @@ class _SearchScreenState extends State<SearchScreen> {
           const AppEmptyState(
             icon: Icons.search_off_rounded,
             title: 'No anime found. Try another search.',
-            body: 'Spelling check karo, ya genre filter hata ke dekho.',
+            body: 'Check the spelling, or clear the genre filter.',
           ),
       ],
     );
@@ -944,7 +944,7 @@ class _MoreCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                'aur $label',
+                'and $label',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: secondaryText,

@@ -340,9 +340,9 @@ void main() {
     );
     await waitFor(
       tester,
-      () => find.textContaining('Seasons load nahi hue').evaluate().isNotEmpty,
+      () => find.textContaining('Seasons failed to load').evaluate().isNotEmpty,
     );
-    expect(find.textContaining('Seasons load nahi hue'), findsOneWidget);
+    expect(find.textContaining('Seasons failed to load'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.text('Season 1'), findsNothing);
     // Retry while still rate-limited: the loading row shows briefly,
@@ -350,16 +350,16 @@ void main() {
     await tester.tap(find.text('Retry'));
     await waitFor(
       tester,
-      () => find.textContaining('Seasons load nahi hue').evaluate().isNotEmpty,
+      () => find.textContaining('Seasons failed to load').evaluate().isNotEmpty,
     );
-    expect(find.textContaining('Seasons load nahi hue'), findsOneWidget);
+    expect(find.textContaining('Seasons failed to load'), findsOneWidget);
     // The rate limit clears; Retry now loads the chain.
     failing = false;
     await tester.tap(find.text('Retry'));
     await waitFor(tester, () => find.text('Season 1').evaluate().isNotEmpty);
     expect(find.text('Season 1'), findsOneWidget);
     expect(find.text('Season 4'), findsOneWidget);
-    expect(find.textContaining('Seasons load nahi hue'), findsNothing);
+    expect(find.textContaining('Seasons failed to load'), findsNothing);
   });
 
   testWidgets('a single dropped hop is retried and the pills still '
@@ -368,6 +368,6 @@ void main() {
     await waitFor(tester, () => find.text('Season 1').evaluate().isNotEmpty);
     expect(find.text('Season 1'), findsOneWidget);
     expect(find.text('Season 4'), findsOneWidget);
-    expect(find.textContaining('Seasons load nahi hue'), findsNothing);
+    expect(find.textContaining('Seasons failed to load'), findsNothing);
   });
 }

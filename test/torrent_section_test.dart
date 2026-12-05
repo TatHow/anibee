@@ -226,7 +226,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('EP 8 · Torrent links'), findsOneWidget);
     // EP 8 has no releases in the canned feed.
-    expect(find.text('EP 8 ke liye torrent nahi mila.'), findsOneWidget);
+    expect(find.text('No torrent found for EP 8.'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.text('Close'), findsOneWidget);
   });

@@ -342,8 +342,8 @@ class _OAuthLoginSheetState extends State<_OAuthLoginSheet> {
                 children: <Widget>[
                   Text(
                     isMal
-                        ? 'MAL ne login ke baad jo code diya, use yahan paste karo (ya poora redirect link).'
-                        : 'AniList PIN page pe jo token dikha, use copy karke yahan paste karo (ya poora PIN link).',
+                        ? 'Paste the code MAL gave you after login here (or the full redirect link).'
+                        : 'Copy the token shown on the AniList PIN page and paste it here (or the full PIN link).',
                     style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
                   const SizedBox(height: 12),
@@ -391,7 +391,7 @@ class _OAuthLoginSheetState extends State<_OAuthLoginSheet> {
                       if (parsed.code == null) {
                         setDialog(() {
                           error =
-                              'Code nahi mila — poora link ya code paste karo.';
+                              'No code found — paste the full link or code.';
                         });
                         return;
                       }
@@ -405,7 +405,7 @@ class _OAuthLoginSheetState extends State<_OAuthLoginSheet> {
                       final String candidate = token ?? text;
                       if (candidate.length < 40 || candidate.contains(' ')) {
                         setDialog(() {
-                          error = 'Token nahi mila — PIN page se poora token copy karo.';
+                          error = 'No token found — copy the full token from the PIN page.';
                         });
                         return;
                       }

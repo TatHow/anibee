@@ -568,7 +568,7 @@ class SettingsScreen extends StatelessWidget {
       redirectScheme: 'anibee',
       domain: 'anilist.co',
       subtitle: 'Sign in to AniList to sync what you watch.',
-      pasteLabel: 'Token paste karo',
+      pasteLabel: 'Paste token',
     );
     final Uri? redirect = result.redirect;
     if (redirect == null) {
@@ -581,7 +581,7 @@ class SettingsScreen extends StatelessWidget {
       if (lastUrl != null && lastUrl != authUrl) {
         _notify(
           context,
-          'AniList login poora nahi hua.',
+          'AniList login did not complete.',
           detail: 'Last page: ${_shortUrl(lastUrl)}',
         );
       }
@@ -607,7 +607,7 @@ class SettingsScreen extends StatelessWidget {
         // knows it got that far instead of a generic failure.
         _notify(
           context,
-          'AniList login complete hua lekin token nahi mila — dobara try karo.',
+          'AniList login completed but no token was found — try again.',
           detail: detail,
         );
       } else {
@@ -649,7 +649,7 @@ class SettingsScreen extends StatelessWidget {
       // 0.2.9: the raw exception goes to the log only — the user
       // sees one short line, never a technical dump.
       debugPrint('AniList login failed: $e');
-      _notify(context, 'AniList login failed — dobara try karo.');
+      _notify(context, 'AniList login failed — try again.');
     }
   }
 
@@ -693,7 +693,7 @@ class SettingsScreen extends StatelessWidget {
       redirectScheme: 'anibee',
       domain: 'myanimelist.net',
       subtitle: 'Sign in to MyAnimeList to sync what you watch.',
-      pasteLabel: 'Code paste karo',
+      pasteLabel: 'Paste code',
       malState: state,
     );
     final Uri? redirect = result.redirect;
@@ -708,7 +708,7 @@ class SettingsScreen extends StatelessWidget {
       if (lastUrl != null && lastUrl != authUrl) {
         _notify(
           context,
-          'MyAnimeList login poora nahi hua.',
+          'MyAnimeList login did not complete.',
           detail: 'Last page: ${_shortUrl(lastUrl)}',
         );
       }
@@ -762,7 +762,7 @@ class SettingsScreen extends StatelessWidget {
       // 0.2.9: the raw exception goes to the log only — the user
       // sees one short line, never a technical dump.
       debugPrint('MyAnimeList login failed: $e');
-      _notify(context, 'MyAnimeList login failed — dobara try karo.');
+      _notify(context, 'MyAnimeList login failed — try again.');
     }
   }
 
@@ -905,7 +905,7 @@ class SettingsScreen extends StatelessWidget {
       );
     } catch (_) {
       if (!context.mounted) return;
-      _notify(context, 'Backup export nahi hua — dobara try karo.');
+      _notify(context, 'Backup export failed — try again.');
     }
   }
 
@@ -923,7 +923,7 @@ class SettingsScreen extends StatelessWidget {
     );
     if (data == null) {
       if (!context.mounted) return;
-      _notify(context, 'Ye backup file padhi nahi gayi.');
+      _notify(context, 'Could not read this backup file.');
       return;
     }
     final ({bool ok, String message, int lists}) result =

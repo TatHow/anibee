@@ -182,23 +182,22 @@ class OAuthService {
         // redirects to http://localhost (0.2.8, Zeus-mirror), so its
         // message keeps the redirect hint with the localhost URL.
         if (provider == 'MyAnimeList') {
-          return '$provider ne login reject kiya — apne $provider client ki '
-              'Redirect URL bilkul $redirect honi chahiye. '
-              '$provider → Settings → Developer mein apne client ki '
-              'Redirect Url check karo.';
+          return '$provider rejected the login — your $provider client\'s '
+              'Redirect URL must be exactly $redirect. '
+              'Check it in $provider → Settings → Developer.';
         }
-        return 'AniList ne login reject kiya — dobara try karo. AniBee '
-            'PIN se login karta hai, redirect URL ki zaroorat nahi hai.';
+        return 'AniList rejected the login — try again. AniBee '
+            'logs in with a PIN, so no redirect URL is needed.';
       case 'invalid_client':
-        return '$provider ne client ko pehchana nahi — client ID galat '
-            'hai ya client delete ho gaya.';
+        return '$provider did not recognise the client — the client ID is wrong '
+            'or the client was deleted.';
       case 'access_denied':
-        return 'Login cancel kar diya gaya.';
+        return 'Login was cancelled.';
       default:
         final String detail = (message ?? '').trim();
         return detail.isEmpty
-            ? '$provider login fail ho gaya ($error).'
-            : '$provider login fail ho gaya: $detail';
+            ? '$provider login failed ($error).'
+            : '$provider login failed: $detail';
     }
   }
 

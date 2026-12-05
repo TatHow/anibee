@@ -258,7 +258,7 @@ void main() {
     // Top 3 only, with a "+4 aur" footer.
     expect(find.text('Top 3'), findsOneWidget);
     expect(
-      find.text('+4 aur suggestions — dekhne ke liye tap karo'),
+      find.text('+4 more suggestions — tap to view'),
       findsOneWidget,
     );
     expect(
@@ -270,7 +270,7 @@ void main() {
       findsNothing,
     );
     await tester.tap(
-      find.text('+4 aur suggestions — dekhne ke liye tap karo'),
+      find.text('+4 more suggestions — tap to view'),
     );
     await tester.pump();
     // Expanded: every suggestion row is shown — scroll a little
@@ -290,7 +290,7 @@ void main() {
       find.byKey(const ValueKey<String>('suggestion-anilist-1006')),
       findsOneWidget,
     );
-    expect(find.text('↑ Kam dikhao'), findsOneWidget);
+    expect(find.text('↑ Show less'), findsOneWidget);
   });
 
   testWidgets('long section shows a +N more card, tap expands it',
@@ -316,16 +316,16 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    // 7 series: first 4 cards + a "+3 aur series" tail card.
+    // 7 series: first 4 cards + a "+3 and series" tail card.
     expect(find.text('SERIES'), findsOneWidget);
     expect(find.text('+3'), findsOneWidget);
-    expect(find.text('aur series'), findsOneWidget);
+    expect(find.text('and series'), findsOneWidget);
     expect(find.text('Naruto Test 6'), findsNothing);
     await tester.tap(find.text('+3'));
     await tester.pump();
     await tester.pump();
     // Expanded: the tail card is gone, every card is shown.
-    expect(find.text('aur series'), findsNothing);
+    expect(find.text('and series'), findsNothing);
     expect(find.text('Naruto Test 6'), findsOneWidget);
   });
 

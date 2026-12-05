@@ -113,8 +113,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                     icon: Icons.download_for_offline_outlined,
                     title: 'No downloads yet',
                     body:
-                        'Kisi episode pe download button dabao — ya torrent '
-                        'pe Download — offline dekhne ke liye save ho jayega.',
+                        'Tap the download button on any episode — or Download on a torrent — '
+                        'to save it for offline viewing.',
                   ),
                 )
               : _DownloadsList(

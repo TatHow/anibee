@@ -1558,6 +1558,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   ),
                           search: _services.torrentSearch,
                           torrents: _services.torrents,
+                          store: _store,
                           onPlayTorrent: _playTorrent,
                           onDownloadTorrent: _downloadTorrent,
                           // 0.2.39: Torrent tab mirrors Online — same

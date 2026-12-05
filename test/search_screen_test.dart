@@ -215,6 +215,16 @@ void main() {
     await pumpSearch(tester, anilist, (_) {});
     await search(tester, 'black clover');
     expect(find.text('AniList: ok · 2 from AniList'), findsOneWidget);
+    // 0.2.41: results are split into Series/Movies sections and
+    // the Movies section sits below the fold in the 800x600 test
+    // viewport (ListView/GridView build it lazily), so scroll
+    // before asserting on the movie card.
+    await tester.drag(
+      find.byType(ListView).first,
+      const Offset(0, -900),
+    );
+    await tester.pump();
+    await tester.pump();
     expect(
       find.text('BLACK CLOVER: SWORD OF THE WIZARD KING'),
       findsWidgets,

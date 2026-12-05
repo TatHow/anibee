@@ -31,6 +31,7 @@ class TorrentProgress {
     required this.speedBytesPerSec,
     required this.peers,
     this.peersFound = 0,
+    this.seedersConnected = 0,
     this.trackerLines = const <String>[],
     required this.paused,
     required this.complete,
@@ -53,6 +54,17 @@ class TorrentProgress {
   /// Diagnostics: "found 50 · connected 0" vs "found 0" tells
   /// apart tracker failure from peer-connect failure.
   final int peersFound;
+
+  /// Connected peers that have the whole file (0.2.41). The
+  /// engine counts them (anacrolix ConnectedSeeders); the rest of
+  /// [peers] are leechers. "22 peers · 2.8 KB/s" was 22 connected
+  /// with ~0 seeders — this split makes that visible instead of
+  /// hiding it behind one peer count.
+  final int seedersConnected;
+
+  /// Connected leechers: peers minus seeders, never negative.
+  int get leechersConnected =>
+      (peers - seedersConnected).clamp(0, peers);
 
   /// Per-tracker announce results. The Go engine does not surface
   /// these (anacrolix announces internally); kept for API
@@ -337,6 +349,16 @@ class TorrentService {
     'http://open.tracker.cl:1337/announce',
     'http://tracker.dler.org:6969/announce',
     'https://tracker.zhuqiy.com:443/announce',
+    // 0.2.41: same extra public trackers as
+    // TorrentSearchService.magnetTrackers — the engine announces
+    // to these too, so a torrent finds peers beyond the swarm its
+    // own .torrent/magnet lists. Best-effort: a dead tracker fails
+    // its announce quietly.
+    'udp://tracker.qu.ax:6969/announce',
+    'udp://tracker.bittor.pw:1337/announce',
+    'udp://tracker.leechers-paradise.org:6969/announce',
+    'udp://tracker.foreverpirates.co:3637/announce',
+    'udp://tracker.0x7c0.com:6969/announce',
   ];
 
   /// Downloads-tab key for a torrent download.
@@ -785,6 +807,8 @@ class TorrentService {
             (st['speedBps'] as num?)?.toDouble() ?? 0,
         peers: (st['peersConnected'] as num?)?.toInt() ?? 0,
         peersFound: (st['peersFound'] as num?)?.toInt() ?? 0,
+        seedersConnected:
+            (st['seedersConnected'] as num?)?.toInt() ?? 0,
         paused: st['paused'] == true,
         complete: complete,
       );

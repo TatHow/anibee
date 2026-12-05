@@ -178,16 +178,23 @@ func (e *entry) status() statusJSON {
 		snap.HasMetadata = hasMetadata
 		snap.PeersConnected = 0
 		snap.PeersFound = 0
+		snap.SeedersConnected = 0
+		snap.LeechersConnected = 0
 		snap.SpeedBps = 0
 		return snap
 	}
 
 	stats := t.Stats()
 	st := statusJSON{
-		PeersConnected: stats.ActivePeers,
-		PeersFound:     stats.TotalPeers,
-		Paused:         false,
-		HasMetadata:    hasMetadata,
+		PeersConnected:   stats.ActivePeers,
+		PeersFound:       stats.TotalPeers,
+		SeedersConnected: stats.ConnectedSeeders,
+		Paused:           false,
+		HasMetadata:      hasMetadata,
+	}
+	st.LeechersConnected = st.PeersConnected - st.SeedersConnected
+	if st.LeechersConnected < 0 {
+		st.LeechersConnected = 0
 	}
 	if st.PeersFound < st.PeersConnected {
 		st.PeersFound = st.PeersConnected

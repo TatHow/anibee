@@ -31,7 +31,7 @@ class TorrentResult {
     this.isBatch = false,
   });
 
-  /// 'Nyaa' or 'AnimeTosho'.
+  /// 'Nyaa', 'AnimeTosho' or 'AniDex'.
   final String source;
 
   /// Release title as published.
@@ -75,18 +75,39 @@ class TorrentResult {
 /// plus honest per-source failure notes. Empty results with a note
 /// means "that source is down / gave nothing" — never a fake stream.
 class TorrentSearchOutcome {
-  const TorrentSearchOutcome({required this.results, required this.errors});
+  const TorrentSearchOutcome({
+    required this.results,
+    required this.errors,
+    this.allSourcesFailed = false,
+  });
 
   final List<TorrentResult> results;
 
   /// e.g. "Nyaa: no response", "AnimeTosho: page not found".
   final List<String> errors;
 
+  /// True when every source failed — the sheet shows the
+  /// "couldn't reach" message instead of "no torrent for this
+  /// episode". Two sources down out of three is NOT all-down:
+  /// the third may have answered with zero matches, which is a
+  /// genuine no-match, not an outage (0.2.41).
+  final bool allSourcesFailed;
+
   bool get isEmpty => results.isEmpty;
 }
 
-/// P2P torrent search — Nyaa.si (primary) + AnimeTosho (secondary).
-/// No debrid anywhere: these are raw torrents for the in-app engine.
+/// P2P torrent search — Nyaa.si (primary) + AnimeTosho (secondary) +
+/// AniDex (third, 0.2.41). No debrid anywhere: these are raw torrents
+/// for the in-app engine.
+///
+/// 0.2.41 ("kavi kavi torrent find nahi kar rha"): AnimeTosho mostly
+/// mirrors Nyaa, so when Nyaa is down or returns nothing, both
+/// sources fail together — the sheet went silently empty. AniDex
+/// (anidex.info, fansub groups cross-post there) is an independent
+/// index with its own JSON API, so one source down no longer means
+/// no results. All three sources are queried in parallel and each
+/// failure is recorded, never thrown — a dead source just contributes
+/// nothing while the others still show.
 ///
 /// Verified live 2026-12-04:
 /// - Nyaa RSS: `GET https://nyaa.si/?page=rss&q=…&c=1_2&f=0`,
@@ -102,6 +123,16 @@ class TorrentSearchOutcome {
 ///   .torrent URL (usually the Nyaa file), an exact byte size in the
 ///   size div's title attribute, and `Seeders: N / Leechers: M` in a
 ///   span title. Magnet-only when no dllink is present.
+/// - AniDex: `GET https://anidex.info/api/?q=…` returns a JSON
+///   array, one object per torrent: `filename`, `filesize` (bytes),
+///   `seeders` / `leechers` / `completed`, `magnet`, `info_hash`,
+///   `created` ("YYYY-MM-DD HH:MM:SS"). Could NOT be probed live
+///   from the VM (anidex.info returns an empty reply there — the
+///   VM's egress blocks it; Nyaa answers fine from the same VM),
+///   so the parser is deliberately tolerant (field fallbacks,
+///   int-or-string numbers, array-or-map envelope) and any AniDex
+///   failure is reported as an error line, never a crash. The
+///   phone is the authority on whether AniDex answers.
 class TorrentSearchService {
   TorrentSearchService({http.Client? client})
     : _client = client ?? http.Client();
@@ -126,6 +157,18 @@ class TorrentSearchService {
     'udp://tracker.opentrackr.org:1337/announce',
     'udp://exodus.desync.com:6969/announce',
     'udp://tracker.torrent.eu.org:451/announce',
+    // 0.2.41 speed tuning: more public trackers so the engine
+    // announces to (and finds peers via) more swarms. Best-effort
+    // additions from the widely-used public tracker lists — a dead
+    // tracker just fails its announce quietly, it never blocks the
+    // others. (UDP trackers cannot be probed from the VM — its
+    // sandbox blocks UDP sockets — so these are list-verified, not
+    // live-verified; the phone is the authority.)
+    'udp://tracker.qu.ax:6969/announce',
+    'udp://tracker.bittor.pw:1337/announce',
+    'udp://tracker.leechers-paradise.org:6969/announce',
+    'udp://tracker.foreverpirates.co:3637/announce',
+    'udp://tracker.0x7c0.com:6969/announce',
   ];
 
   static String _trackerParams() =>
@@ -143,12 +186,14 @@ class TorrentSearchService {
     bool includeDead = false,
   }) async {
     final List<String> errors = <String>[];
+    bool allDown = true;
     for (final String title in titles) {
       final String query = '$title $episode';
-      final TorrentSearchOutcome outcome = await _searchBoth(
+      final TorrentSearchOutcome outcome = await _searchAll(
         query,
         errors: errors,
       );
+      allDown = allDown && outcome.allSourcesFailed;
       final List<TorrentResult> matched = outcome.results
           .where(
             (TorrentResult r) =>
@@ -165,12 +210,17 @@ class TorrentSearchService {
           .toList();
       final List<TorrentResult> kept = sortResults(flagged, includeDead);
       if (kept.isNotEmpty) {
-        return TorrentSearchOutcome(results: kept, errors: _dedupe(errors));
+        return TorrentSearchOutcome(
+          results: kept,
+          errors: _dedupe(errors),
+          allSourcesFailed: allDown,
+        );
       }
     }
     return TorrentSearchOutcome(
       results: const <TorrentResult>[],
       errors: _dedupe(errors),
+      allSourcesFailed: allDown,
     );
   }
 
@@ -184,22 +234,29 @@ class TorrentSearchService {
     bool includeDead = false,
   }) async {
     final List<String> errors = <String>[];
+    bool allDown = true;
     for (final String title in titles) {
-      final TorrentSearchOutcome outcome = await _searchBoth(
+      final TorrentSearchOutcome outcome = await _searchAll(
         title,
         errors: errors,
       );
+      allDown = allDown && outcome.allSourcesFailed;
       final List<TorrentResult> matched = outcome.results
           .where((TorrentResult r) => matchesMovie(r.title, titles, year: year))
           .toList();
       final List<TorrentResult> kept = sortResults(matched, includeDead);
       if (kept.isNotEmpty) {
-        return TorrentSearchOutcome(results: kept, errors: _dedupe(errors));
+        return TorrentSearchOutcome(
+          results: kept,
+          errors: _dedupe(errors),
+          allSourcesFailed: allDown,
+        );
       }
     }
     return TorrentSearchOutcome(
       results: const <TorrentResult>[],
       errors: _dedupe(errors),
+      allSourcesFailed: allDown,
     );
   }
 
@@ -208,18 +265,37 @@ class TorrentSearchService {
   /// look like two sources down).
   static List<String> _dedupe(List<String> errors) => errors.toSet().toList();
 
-  /// Query both sources with one query string and merge the raw
-  /// (unmatched) results. Source failures are recorded, never thrown.
-  Future<TorrentSearchOutcome> _searchBoth(
+  /// Query all three sources with one query string and merge the
+  /// raw (unmatched) results. Sources run in parallel and each
+  /// failure is recorded, never thrown — one dead source must not
+  /// take down the other two (0.2.41: Nyaa + AnimeTosho failing
+  /// together was the "kavi kavi torrent find nahi kar rha" case).
+  Future<TorrentSearchOutcome> _searchAll(
     String query, {
     required List<String> errors,
   }) async {
+    // Each source records at most one error, so one error per
+    // source means all three are down. [errors] is shared across
+    // title variants by the callers — count only the errors this
+    // call added, or a later variant inherits the first one's
+    // failures.
+    final int errorsBefore = errors.length;
+    final List<List<TorrentResult>> parts = await Future.wait(
+      <Future<List<TorrentResult>>>[
+        searchNyaaRaw(query, errors),
+        searchAnimeToshoRaw(query, errors),
+        searchAniDexRaw(query, errors),
+      ],
+    );
     final List<TorrentResult> all = <TorrentResult>[];
-    final List<TorrentResult> nyaa = await searchNyaaRaw(query, errors);
-    all.addAll(nyaa);
-    final List<TorrentResult> tosho = await searchAnimeToshoRaw(query, errors);
-    all.addAll(tosho);
-    return TorrentSearchOutcome(results: all, errors: errors);
+    for (final List<TorrentResult> part in parts) {
+      all.addAll(part);
+    }
+    return TorrentSearchOutcome(
+      results: all,
+      errors: errors,
+      allSourcesFailed: errors.length - errorsBefore >= 3,
+    );
   }
 
   /// Raw Nyaa RSS search (no episode/movie filtering). Empty on any
@@ -309,6 +385,122 @@ class TorrentSearchService {
       errors.add('AnimeTosho: no response');
       return <TorrentResult>[];
     }
+  }
+
+  /// Raw AniDex JSON search (no episode/movie filtering).
+  /// Empty on any failure, with the reason appended to [errors].
+  /// AniDex could not be probed live from the VM (empty reply),
+  /// so a failure here is expected there — the phone decides.
+  Future<List<TorrentResult>> searchAniDexRaw(
+    String query,
+    List<String> errors,
+  ) async {
+    final String q = Uri.encodeComponent(query);
+    final Uri uri = Uri.parse('https://anidex.info/api/?q=$q');
+    try {
+      final http.Response resp = await _client
+          .get(uri, headers: <String, String>{'User-Agent': _ua})
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200) {
+        errors.add('AniDex: HTTP ${resp.statusCode}');
+        return <TorrentResult>[];
+      }
+      return parseAniDexJson(utf8.decode(resp.bodyBytes));
+    } catch (e) {
+      developer.log('AniDex search failed: $e', name: 'torrent_search');
+      errors.add('AniDex: no response');
+      return <TorrentResult>[];
+    }
+  }
+
+  /// Parse an AniDex API response into results. Pure — unit-tested.
+  /// The API returns a JSON array, one object per torrent; the
+  /// parser is deliberately tolerant because the response shape
+  /// could not be verified live from the VM: the envelope may be a
+  /// bare array or a map holding one (`results` / `torrents` /
+  /// `data`), numbers may arrive as strings, and `filename` may
+  /// be called `title`. A row with no usable info hash (and no
+  /// magnet to derive one from) is skipped — without a hash the
+  /// engine cannot start it.
+  static List<TorrentResult> parseAniDexJson(String json) {
+    final List<TorrentResult> out = <TorrentResult>[];
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(json);
+    } catch (_) {
+      return out;
+    }
+    List<dynamic>? items;
+    if (decoded is List<dynamic>) {
+      items = decoded;
+    } else if (decoded is Map<String, dynamic>) {
+      for (final String key in <String>['results', 'torrents', 'data']) {
+        final dynamic v = decoded[key];
+        if (v is List<dynamic>) {
+          items = v;
+          break;
+        }
+      }
+    }
+    if (items == null) return out;
+    for (final dynamic raw in items) {
+      if (raw is! Map<String, dynamic>) continue;
+      final String title =
+          (raw['filename'] as String? ??
+                  raw['title'] as String? ??
+                  raw['name'] as String?)
+              ?.trim() ??
+          '';
+      if (title.isEmpty) continue;
+      String? hash = (raw['info_hash'] as String?)?.trim();
+      String? magnet = (raw['magnet'] as String?)?.trim();
+      if (hash != null && hash.isNotEmpty) {
+        hash = infoHashToHex(hash);
+      } else if (magnet != null && magnet.isNotEmpty) {
+        final RegExpMatch? m = RegExp(
+          r'xt=urn:btih:([A-Za-z0-9]+)',
+        ).firstMatch(magnet);
+        if (m != null) hash = infoHashToHex(m.group(1)!);
+      }
+      if (hash == null || hash.isEmpty) continue;
+      magnet ??= 'magnet:?xt=urn:btih:$hash${_trackerParams()}';
+      // A source magnet without trackers can only find peers via
+      // DHT — same rule as Nyaa's built magnets (0.2.37): append
+      // our HTTP trackers so the fallback still announces.
+      if (!magnet.contains('tr=')) magnet += _trackerParams();
+      final int seeders = _asInt(raw['seeders']);
+      final int leechers = _asInt(raw['leechers']);
+      final int downloads = _asInt(raw['completed']);
+      final int sizeBytes = _asInt(raw['filesize']);
+      DateTime? pubDate;
+      final String? created = raw['created'] as String?;
+      if (created != null && created.isNotEmpty) {
+        pubDate = DateTime.tryParse(created.replaceFirst(' ', 'T'));
+      }
+      out.add(
+        TorrentResult(
+          source: 'AniDex',
+          title: title,
+          infoHash: hash,
+          magnet: magnet,
+          torrentUrl: null,
+          seeders: seeders,
+          leechers: leechers,
+          downloads: downloads,
+          sizeBytes: sizeBytes,
+          pubDate: pubDate,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// AniDex numbers may arrive as JSON numbers or numeric strings.
+  static int _asInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? 0;
+    return 0;
   }
 
   /// Parse an AnimeTosho search page into results. Pure — unit-tested.
@@ -413,11 +605,26 @@ class TorrentSearchService {
     return 'url-${url.hashCode.abs()}';
   }
 
-  /// Dedup by info hash (Nyaa wins over AnimeTosho for the same
-  /// torrent — it carries downloads + trusted), drop 0-seeders unless
-  /// [includeDead], then sort: quality 2160p first, single releases
-  /// above batches, subtitled above raw, subtitle-only last, then
-  /// seeders desc, downloads desc, newer first, trusted last.
+  /// Seeder-health band for sorting: 0 = healthy (3+ seeders),
+  /// 1 = thin (1–2 seeders). 0-seeder rows are already dropped
+  /// unless [includeDead] is set. 3 is a heuristic, not a
+  /// guarantee — a 2-seeder seedbox can still be fast — but a
+  /// 1-seeder swarm is the classic "many peers, no speed" trap.
+  static int _seederBand(int seeders) => seeders >= 3 ? 0 : 1;
+
+  /// Dedup by info hash (Nyaa wins over AnimeTosho/AniDex for the
+  /// same torrent — it carries downloads + trusted), drop
+  /// 0-seeders unless [includeDead], then sort:
+  ///   1. seeder health first (0.2.41): a torrent with 1–2 seeders
+  ///      sorts BELOW every torrent with 3+ seeders, whatever its
+  ///      quality. "22 peers lekin 2,8kb" was a swarm of leechers
+  ///      with almost nobody uploading — tracker-reported seeders
+  ///      are the only upload capacity the search can see, so a
+  ///      thinly-seeded 4K must not outrank a well-seeded 1080p.
+  ///      A weak torrent still shows, just lower down.
+  ///   2. quality 2160p first, single releases above batches,
+  ///      subtitled above raw, subtitle-only last, then seeders
+  ///      desc, downloads desc, newer first, trusted last.
   /// Public so the sort order is unit-testable (see
   /// torrent_search_test.dart).
   static List<TorrentResult> sortResults(
@@ -428,7 +635,7 @@ class TorrentSearchService {
     for (final TorrentResult r in results) {
       final TorrentResult? existing = byHash[r.infoHash];
       if (existing == null ||
-          (existing.source == 'AnimeTosho' && r.source == 'Nyaa')) {
+          (existing.source != 'Nyaa' && r.source == 'Nyaa')) {
         byHash[r.infoHash] = r;
       }
     }
@@ -436,7 +643,9 @@ class TorrentSearchService {
         .where((TorrentResult r) => includeDead || r.seeders > 0)
         .toList();
     kept.sort((TorrentResult a, TorrentResult b) {
-      int c = qualityRank(a.quality).compareTo(qualityRank(b.quality));
+      int c = _seederBand(a.seeders).compareTo(_seederBand(b.seeders));
+      if (c != 0) return c;
+      c = qualityRank(a.quality).compareTo(qualityRank(b.quality));
       if (c != 0) return c;
       c = (a.isBatch ? 1 : 0).compareTo(b.isBatch ? 1 : 0);
       if (c != 0) return c;

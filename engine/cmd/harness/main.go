@@ -60,16 +60,18 @@ func doJSON(method, path string, body any, out any) (int, time.Duration) {
 }
 
 type status struct {
-	Fraction        float64 `json:"fraction"`
-	DownloadedBytes int64   `json:"downloadedBytes"`
-	TotalBytes      int64   `json:"totalBytes"`
-	SpeedBps        int64   `json:"speedBps"`
-	PeersConnected  int     `json:"peersConnected"`
-	PeersFound      int     `json:"peersFound"`
-	Complete        bool    `json:"complete"`
-	Paused          bool    `json:"paused"`
-	HeadBytes       int64   `json:"headBytes"`
-	HasMetadata     bool    `json:"hasMetadata"`
+	Fraction          float64 `json:"fraction"`
+	DownloadedBytes   int64   `json:"downloadedBytes"`
+	TotalBytes        int64   `json:"totalBytes"`
+	SpeedBps          int64   `json:"speedBps"`
+	PeersConnected    int     `json:"peersConnected"`
+	PeersFound        int     `json:"peersFound"`
+	SeedersConnected  int     `json:"seedersConnected"`
+	LeechersConnected int     `json:"leechersConnected"`
+	Complete          bool    `json:"complete"`
+	Paused            bool    `json:"paused"`
+	HeadBytes         int64   `json:"headBytes"`
+	HasMetadata       bool    `json:"hasMetadata"`
 }
 
 type addResp struct {
@@ -93,8 +95,8 @@ func getStatus(hash string) status {
 }
 
 func printStatus(tag string, st status) {
-	fmt.Printf("  [%s] meta=%v peers found=%d connected=%d downloaded=%d/%d (%.2f%%) speed=%d B/s head=%d complete=%v paused=%v\n",
-		tag, st.HasMetadata, st.PeersFound, st.PeersConnected, st.DownloadedBytes, st.TotalBytes,
+	fmt.Printf("  [%s] meta=%v peers found=%d connected=%d (seeders=%d leechers=%d) downloaded=%d/%d (%.2f%%) speed=%d B/s head=%d complete=%v paused=%v\n",
+		tag, st.HasMetadata, st.PeersFound, st.PeersConnected, st.SeedersConnected, st.LeechersConnected, st.DownloadedBytes, st.TotalBytes,
 		st.Fraction*100, st.SpeedBps, st.HeadBytes, st.Complete, st.Paused)
 }
 

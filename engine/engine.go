@@ -32,7 +32,7 @@ import (
 	"github.com/anacrolix/torrent/storage"
 )
 
-const version = "anibee-engine/1.0.0 (anacrolix/torrent v1.64.0)"
+const version = "anibee-engine/1.1.0 (anacrolix/torrent v1.64.0)"
 
 // Version returns the engine version string.
 func Version() string { return version }
@@ -104,15 +104,31 @@ func Start(dataDir string) (int64, error) {
 	cfg.DisablePEX = false
 	cfg.NoDHT = false
 	cfg.DisableWebtorrent = true
-	// Phone-sized peer limits (these are also anacrolix's defaults).
-	cfg.EstablishedConnsPerTorrent = 50
-	cfg.HalfOpenConnsPerTorrent = 25
-	cfg.TotalHalfOpenConns = 100
-	cfg.TorrentPeersHighWater = 300
+	// 0.2.41 speed tuning ("22 peers hein lekin 2,8kb hein"): the
+	// phone-sized defaults below are RAISED, not anacrolix's own
+	// defaults. Diagnosis: 22 connected peers at ~3 KB/s means the
+	// swarm is mostly leechers (or peers choking us) — peer COUNT
+	// was never the bottleneck, finding the few seeders was. More
+	// parallel connections (established + half-open) give the
+	// client more chances to find an unchoked seeder, and a higher
+	// high-water mark keeps the peer pool large enough to choose
+	// from. One active torrent at a time, so the extra sockets
+	// stay bounded; a phone handles 80 established conns fine.
+	// Request stealing already runs at zero grace (anacrolix
+	// default StealRequestGrace = 0), so a slow peer loses its
+	// requests to a faster one immediately — nothing to tune
+	// there. Upload stays on while downloading (tit-for-tat needs
+	// it: a client that uploads nothing gets choked by everyone);
+	// Seed stays false (no seeding after completion).
+	cfg.EstablishedConnsPerTorrent = 80
+	cfg.HalfOpenConnsPerTorrent = 40
+	cfg.TotalHalfOpenConns = 160
+	cfg.TorrentPeersHighWater = 500
+	cfg.TorrentPeersLowWater = 50
 	// Upload while downloading (tit-for-tat, default), but no obligation to
 	// keep seeding after completion: cfg.Seed stays false.
 	cfg.Seed = false
-	cfg.HTTPUserAgent = "anibee-engine/1.0.0"
+	cfg.HTTPUserAgent = "anibee-engine/1.1.0"
 	// Respect HTTP_PROXY/HTTPS_PROXY env for tracker announces and web
 	// seeds. Absent on iOS (direct connections there); present in dev/CI
 	// environments that only allow proxied egress.
@@ -226,10 +242,20 @@ type statusJSON struct {
 	SpeedBps        int64   `json:"speedBps"`
 	PeersConnected  int     `json:"peersConnected"`
 	PeersFound      int     `json:"peersFound"`
-	Complete        bool    `json:"complete"`
-	Paused          bool    `json:"paused"`
-	HeadBytes       int64   `json:"headBytes"`
-	HasMetadata     bool    `json:"hasMetadata"`
+	// 0.2.41: connected seeders vs leechers, split out. The old
+	// status only reported "22 peers connected", which hid the
+	// real picture — 22 connected peers at 2.8 KB/s are almost
+	// all leechers (or choking us). anacrolix already counts
+	// connected seeders (TorrentStats.ConnectedSeeders: peers
+	// whose bitfield has every piece); the UI shows
+	// "N seeders · M leechers connected" from these two fields.
+	// LeechersConnected = PeersConnected - SeedersConnected.
+	SeedersConnected  int   `json:"seedersConnected"`
+	LeechersConnected int   `json:"leechersConnected"`
+	Complete          bool  `json:"complete"`
+	Paused            bool  `json:"paused"`
+	HeadBytes         int64 `json:"headBytes"`
+	HasMetadata       bool  `json:"hasMetadata"`
 }
 
 // buildSpec turns an add request into a TorrentSpec + infohash. For magnets

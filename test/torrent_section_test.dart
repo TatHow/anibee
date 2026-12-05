@@ -4,12 +4,15 @@ import 'package:anibee/models.dart';
 import 'package:anibee/services/anilist_service.dart' show SeasonInfo;
 import 'package:anibee/services/torrent_search.dart';
 import 'package:anibee/services/torrent_service.dart';
+import 'package:anibee/settings_store.dart';
 import 'package:anibee/theme.dart';
 import 'package:anibee/widgets/torrent_section.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// 0.2.36: the Torrents section — rows show source + title +
 /// quality badge + seeders + size; empty state is honest; the dead
@@ -27,6 +30,16 @@ class _FakeTorrents extends TorrentService {
 }
 
 void main() {
+  // 0.2.41: TorrentSection takes a SettingsStore (live % row).
+  setUpAll(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+      (MethodCall methodCall) async => null,
+    );
+  });
+
   const Anime frieren = Anime(
     id: 'frieren',
     title: 'Frieren',
@@ -97,8 +110,10 @@ void main() {
     List<SeasonInfo> seasons = const <SeasonInfo>[],
     bool selectingSeason = false,
     Future<void> Function(SeasonInfo season)? onSelectSeason,
+    SettingsStore? store,
     bool settle = true,
   }) async {
+    final SettingsStore effectiveStore = store ?? await SettingsStore.load();
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -108,6 +123,7 @@ void main() {
               initialEpisode: initialEpisode,
               search: search,
               torrents: torrents,
+              store: effectiveStore,
               onPlayTorrent: (TorrentResult r, int? ep) async {
                 tapped?.add(r);
               },
@@ -155,15 +171,17 @@ void main() {
     await tester.tap(find.text('7'));
     await tester.pumpAndSettle();
     expect(find.text('EP 7 · Torrent links'), findsOneWidget);
-    // 4K first (12 seeders) above 1080p (42 seeders).
+    // 4K first (12 seeders) above 1080p (42 seeders) — both
+    // healthy (3+ seeders), so quality still decides (0.2.41).
     expect(find.text('4K'), findsOneWidget);
     expect(find.text('1080p'), findsOneWidget);
     expect(
       find.text('[Erai-raws] Frieren - 07 [2160p]'),
       findsOneWidget,
     );
-    expect(find.text('Nyaa · 12 seeders · 3.1 GiB'), findsOneWidget);
-    expect(find.text('Nyaa · 42 seeders · 1.4 GiB'), findsOneWidget);
+    // 0.2.41: rows show leechers next to seeders.
+    expect(find.text('Nyaa · 12 seeders · 1 leechers · 3.1 GiB'), findsOneWidget);
+    expect(find.text('Nyaa · 42 seeders · 3 leechers · 1.4 GiB'), findsOneWidget);
     // 0-seeder 720p hidden by default.
     expect(find.text('720p'), findsNothing);
     expect(find.text('P2P · no debrid'), findsOneWidget);
@@ -197,7 +215,7 @@ void main() {
     await tester.tap(find.text('Show dead torrents (0 seeders)'));
     await tester.pumpAndSettle();
     expect(find.text('720p'), findsOneWidget);
-    expect(find.text('Nyaa · 0 seeders · 800 MiB'), findsOneWidget);
+    expect(find.text('Nyaa · 0 seeders · 0 leechers · 800 MiB'), findsOneWidget);
   });
 
   testWidgets('tapping episode 8 box opens popup with honest empty state',
@@ -224,11 +242,11 @@ void main() {
     await tester.tap(find.text('7'));
     await tester.pumpAndSettle();
 
-    // Both sources failed — the honest both-down message, not a
-    // fake "no torrents" line, plus the per-source reasons.
+    // All three sources failed — the honest all-down message, not
+    // a fake "no torrents" line, plus the per-source reasons.
     expect(
       find.text(
-        'Couldn\'t reach Nyaa or AnimeTosho — check your connection and retry.',
+        'Couldn\'t reach Nyaa, AnimeTosho or AniDex — check your connection and retry.',
       ),
       findsOneWidget,
     );
@@ -269,6 +287,7 @@ void main() {
               initialEpisode: 1,
               search: searchWith(movieXml),
               torrents: torrents,
+              store: await SettingsStore.load(),
               onPlayTorrent: (TorrentResult r, int? ep) async {},
               // Even with a season chain handed in, a movie shows
               // no season pills and no episode controls (0.2.39).
@@ -293,7 +312,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Torrent links'), findsOneWidget);
     expect(find.text('4K'), findsOneWidget);
-    expect(find.text('Nyaa · 120 seeders · 15.2 GiB'), findsOneWidget);
+    expect(find.text('Nyaa · 120 seeders · 5 leechers · 15.2 GiB'), findsOneWidget);
   });
 
   /// 0.2.39: Torrent tab mirrors Online — SEASON pills above
@@ -562,6 +581,77 @@ void main() {
         initialEpisode: 9,
       );
       expect(find.textContaining('Black Clover'), findsOneWidget);
+    });
+  });
+
+  group('0.2.41 live download % above Find torrent links', () {
+    const Anime silentVoice = Anime(
+      id: 'a-silent-voice',
+      title: 'A Silent Voice',
+      rating: 4.4,
+      year: 2016,
+      episodeCount: 1,
+      genres: <String>['Drama'],
+      synopsis: 'A boy seeks redemption.',
+      gradient: <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+      isMovie: true,
+    );
+
+    testWidgets('movie: active download shows % above Find torrent links',
+        (WidgetTester tester) async {
+      final SettingsStore store = await SettingsStore.load();
+      await store.setDownloadStatus('a-silent-voice:1', 'downloading');
+      await store.setDownloadProgress('a-silent-voice:1', 0.42);
+      addTearDown(() async {
+        await store.removeDownload('a-silent-voice:1');
+      });
+      await pumpSection(
+        tester,
+        search: searchWith(episodeXml),
+        anime: silentVoice,
+        initialEpisode: 1,
+        store: store,
+      );
+      expect(find.text('Find torrent links'), findsOneWidget);
+      expect(find.text('Downloading'), findsOneWidget);
+      expect(find.text('42%'), findsOneWidget);
+      // The % row sits above the entry.
+      final double pctTop = tester.getTopLeft(find.text('42%')).dy;
+      final double entryTop =
+          tester.getTopLeft(find.text('Find torrent links')).dy;
+      expect(pctTop, lessThan(entryTop));
+    });
+
+    testWidgets('series: active episode download shows EP + %',
+        (WidgetTester tester) async {
+      final SettingsStore store = await SettingsStore.load();
+      await store.setDownloadStatus('frieren:7', 'downloading');
+      await store.setDownloadProgress('frieren:7', 0.42);
+      addTearDown(() async {
+        await store.removeDownload('frieren:7');
+      });
+      await pumpSection(
+        tester,
+        search: searchWith(episodeXml),
+        anime: frieren,
+        initialEpisode: 7,
+        store: store,
+      );
+      expect(find.text('Downloading — EP 7'), findsOneWidget);
+      expect(find.text('42%'), findsOneWidget);
+    });
+
+    testWidgets('nothing downloading: no % row at all',
+        (WidgetTester tester) async {
+      await pumpSection(
+        tester,
+        search: searchWith(episodeXml),
+        anime: silentVoice,
+        initialEpisode: 1,
+      );
+      expect(find.text('Find torrent links'), findsOneWidget);
+      expect(find.text('Downloading'), findsNothing);
+      expect(find.textContaining('%'), findsNothing);
     });
   });
 }

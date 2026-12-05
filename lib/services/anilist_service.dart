@@ -555,6 +555,33 @@ class AniListService {
     };
   }
 
+  /// Trending anime for the Search suggestions (0.2.41): AniList
+  /// entries by TRENDING_DESC, 10 per page — the "what's hot
+  /// right now" list the Search tab shows before the user types.
+  /// Same shape as [fetchMovies]; empty on any failure (the
+  /// screen falls back to recent searches only).
+  Future<List<Anime>> fetchTrending() async {
+    const String q =
+        r'query($p:Int,$n:Int){Page(page:$p,perPage:$n)'
+        r'{media(type:ANIME,sort:TRENDING_DESC)'
+        r'{id idMal title{romaji english}coverImage{large extraLarge}'
+        r' format episodes seasonYear averageScore genres description}}}';
+    final Map<String, dynamic>? data = await _postSafe(q, <String, Object?>{
+      'p': 1,
+      'n': 10,
+    });
+    final List<dynamic> media =
+        (data?['Page'] as Map<String, dynamic>?)?['media'] as List<dynamic>? ??
+        <dynamic>[];
+    return media
+        .map((dynamic e) => animeFromMedia(e as Map<String, dynamic>))
+        .whereType<Anime>()
+        .map(
+          (Anime a) => a.episodeCount <= 0 ? a.copyWith(episodeCount: 1) : a,
+        )
+        .toList();
+  }
+
   /// Popular anime movies for the Home MOVIES row (0.2.9): AniList
   /// MOVIE-format entries by popularity, 12 per page. A movie is
   /// one "episode" — the API sometimes reports episodes 0/null, so

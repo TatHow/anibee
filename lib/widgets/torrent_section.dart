@@ -10,6 +10,7 @@ import '../services/anilist_service.dart' show SeasonInfo;
 import '../services/torrent_matching.dart';
 import '../services/torrent_search.dart';
 import '../services/torrent_service.dart';
+import '../settings_store.dart';
 import '../theme.dart';
 import 'premium_picker.dart';
 
@@ -57,6 +58,7 @@ class TorrentSection extends StatefulWidget {
     required this.initialEpisode,
     required this.search,
     required this.torrents,
+    required this.store,
     required this.onPlayTorrent,
     this.onDownloadTorrent,
     this.seasons = const <SeasonInfo>[],
@@ -70,6 +72,10 @@ class TorrentSection extends StatefulWidget {
   final int initialEpisode;
   final TorrentSearchService search;
   final TorrentService torrents;
+
+  /// Owns download progress/status (0.2.41): the live % row above
+  /// "Find torrent links" reads the store's active downloads.
+  final SettingsStore store;
 
   /// Start streaming [result] for [episode] (`null` for movies) in
   /// the full player. The section itself never opens the player.
@@ -279,6 +285,20 @@ class _TorrentSectionState extends State<TorrentSection> {
                       widget.torrents.stopSession(deleteFiles: true),
                 ),
               ),
+            // 0.2.41: live download % for this title (series) —
+            // sits above the episode grid when a regular download
+            // (or a session-less torrent partial) is active.
+            if (!_isMovie)
+              _TitleDownloadProgress(
+                anime: widget.anime,
+                store: widget.store,
+                torrents: widget.torrents,
+                padding: EdgeInsets.fromLTRB(16, showCard ? 12 : topPad, 16, 0),
+                cardColor: card,
+                primaryText: primaryText,
+                secondaryText: secondaryText,
+                accent: accent,
+              ),
             if (_isMovie)
               Padding(
                 padding: EdgeInsets.fromLTRB(16, topPad, 16, 0),
@@ -426,6 +446,19 @@ class _TorrentSectionState extends State<TorrentSection> {
           ),
         ),
         const SizedBox(height: 10),
+        // 0.2.41: live download % — directly above the
+        // "Find torrent links" entry, only while this title has
+        // an active download the session card doesn't cover.
+        _TitleDownloadProgress(
+          anime: widget.anime,
+          store: widget.store,
+          torrents: widget.torrents,
+          padding: const EdgeInsets.only(bottom: 10),
+          cardColor: card,
+          primaryText: primaryText,
+          secondaryText: secondaryText,
+          accent: accent,
+        ),
         InkWell(
           onTap: () => unawaited(_openSheet(null)),
           borderRadius: BorderRadius.circular(14),
@@ -728,6 +761,7 @@ class _TorrentSheet extends StatefulWidget {
 class _TorrentSheetState extends State<_TorrentSheet> {
   List<TorrentResult> _results = <TorrentResult>[];
   List<String> _errors = <String>[];
+  bool _allDown = false;
   bool _loading = true;
   bool _showDead = false;
   bool _showAll = false;
@@ -773,6 +807,7 @@ class _TorrentSheetState extends State<_TorrentSheet> {
     setState(() {
       _results = outcome.results;
       _errors = outcome.errors;
+      _allDown = outcome.allSourcesFailed;
       _partials = partials;
       _loading = false;
       _showAll = false;
@@ -870,7 +905,7 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                             Flexible(
                               child: Text(
                                 _isMovie
-                                    ? 'Searching Nyaa + AnimeTosho…'
+                                    ? 'Searching Nyaa + AnimeTosho + AniDex…'
                                     : 'EP ${widget.episode} ke torrents '
                                           'dhoondh rahe hain…',
                                 maxLines: 1,
@@ -887,6 +922,7 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                     : _results.isEmpty
                     ? _SheetEmpty(
                         errors: _errors,
+                        allDown: _allDown,
                         episode: widget.episode,
                         onRetry: _search,
                         onClose: () => Navigator.of(context).pop(),
@@ -1007,16 +1043,21 @@ class _TorrentSheetState extends State<_TorrentSheet> {
 }
 
 /// Honest popup empty state: no matches for this episode/movie,
-/// or both sources down. Retry + Close, never a fake stream.
+/// or all sources down. Retry + Close, never a fake stream.
 class _SheetEmpty extends StatelessWidget {
   const _SheetEmpty({
     required this.errors,
+    required this.allDown,
     required this.episode,
     required this.onRetry,
     required this.onClose,
   });
 
   final List<String> errors;
+
+  /// True only when every source failed (0.2.41: two down out of
+  /// three is a genuine no-match when the third answered).
+  final bool allDown;
 
   /// Null for movies.
   final int? episode;
@@ -1038,9 +1079,9 @@ class _SheetEmpty extends StatelessWidget {
           Icon(Icons.cloud_off_rounded, size: 32, color: secondaryText),
           const SizedBox(height: 12),
           Text(
-            errors.length >= 2
-                ? 'Couldn\'t reach Nyaa or AnimeTosho — check your '
-                      'connection and retry.'
+            allDown
+                ? 'Couldn\'t reach Nyaa, AnimeTosho or AniDex — '
+                      'check your connection and retry.'
                 : episode == null
                 ? 'Is movie ke liye torrent nahi mila.'
                 : 'EP $episode ke liye torrent nahi mila.',
@@ -1160,7 +1201,8 @@ class _TorrentRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${result.source} · ${result.seeders} seeders · ${result.sizeLabel}',
+                    '${result.source} · ${result.seeders} seeders · '
+                    '${result.leechers} leechers · ${result.sizeLabel}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: secondaryText, fontSize: 12),
@@ -1235,6 +1277,204 @@ class _TorrentRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// One active download for a title (0.2.41).
+class _TitleDownload {
+  const _TitleDownload({
+    required this.label,
+    required this.fraction,
+    required this.speedBps,
+    required this.paused,
+  });
+
+  /// 'EP 7' for series, 'Movie' for movies.
+  final String label;
+  final double fraction;
+  final double speedBps;
+  final bool paused;
+}
+
+/// Find an active download for [anime] in the store, if any.
+/// Regular downloads are keyed `'<animeId>:<episode>'`; torrent
+/// downloads are keyed `'torrent:<hash>'` with the anime id in their
+/// record. The active torrent session is excluded — it already has
+/// its own card above. Prefers a downloading entry over a paused
+/// one; null when nothing is active (no placeholder is shown).
+_TitleDownload? _findActiveTitleDownload({
+  required Anime anime,
+  required SettingsStore store,
+  required TorrentService torrents,
+}) {
+  final String? activeKey = torrents.activeSession.value?.storeKey;
+  _TitleDownload? best;
+  void consider(String key, String label) {
+    if (key == activeKey) return;
+    final String status = store.downloadStatus[key] ?? '';
+    if (status != 'downloading' && status != 'paused') return;
+    final double fraction = store.downloadProgress[key] ?? 0;
+    if (fraction >= 1.0) return;
+    final bool paused = status == 'paused';
+    if (best == null || (best!.paused && !paused)) {
+      best = _TitleDownload(
+        label: label,
+        fraction: fraction,
+        speedBps: store.downloadSpeedBps[key] ?? 0,
+        paused: paused,
+      );
+    }
+  }
+
+  for (final MapEntry<String, double> e in store.downloadProgress.entries) {
+    final String key = e.key;
+    if (!key.startsWith('${anime.id}:')) continue;
+    final String ep = key.substring(anime.id.length + 1);
+    consider(key, anime.isMovie ? 'Movie' : 'EP $ep');
+  }
+  for (final MapEntry<String, Map<String, dynamic>> e
+      in store.downloadRecords.entries) {
+    final Map<String, dynamic> record = e.value;
+    if (record['kind'] != 'torrent') continue;
+    if (record['animeId'] != anime.id) continue;
+    final int ep = (record['episode'] as num?)?.toInt() ?? 0;
+    consider(e.key, anime.isMovie || ep <= 0 ? 'Movie' : 'EP $ep');
+  }
+  return best;
+}
+
+/// Live download % for this title (0.2.41): "Downloading — EP 7 ·
+/// 42%" + a thin progress bar (+ speed when known), above the
+/// "Find torrent links" entry (movies) / above the episode grid
+/// (series). Shows only while a download is active; nothing when
+/// idle. The row owns its store listener, so a progress tick
+/// rebuilds only this row — never the episode grid below it.
+class _TitleDownloadProgress extends StatelessWidget {
+  const _TitleDownloadProgress({
+    required this.anime,
+    required this.store,
+    required this.torrents,
+    required this.padding,
+    required this.cardColor,
+    required this.primaryText,
+    required this.secondaryText,
+    required this.accent,
+  });
+
+  final Anime anime;
+  final SettingsStore store;
+  final TorrentService torrents;
+  final EdgeInsetsGeometry padding;
+  final Color cardColor;
+  final Color primaryText;
+  final Color secondaryText;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge(
+        <Listenable>[store, torrents.activeSession],
+      ),
+      builder: (BuildContext context, Widget? _) {
+        final _TitleDownload? dl = _findActiveTitleDownload(
+          anime: anime,
+          store: store,
+          torrents: torrents,
+        );
+        if (dl == null) return const SizedBox.shrink();
+        final String title = dl.label == 'Movie'
+            ? 'Downloading'
+            : 'Downloading — ${dl.label}';
+        final String sub = dl.paused
+            ? 'Paused'
+            : dl.speedBps > 0
+            ? '${formatSize(dl.speedBps.round())}/s'
+            : 'Downloading…';
+        return Padding(
+          padding: padding,
+          child: RepaintBoundary(
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 12,
+              ),
+              decoration: BoxDecoration(
+                color: cardColor,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: accent.withValues(alpha: 0.4)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.download_rounded,
+                        size: 16,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: primaryText,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${(dl.fraction * 100).round()}%',
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween<double>(end: dl.fraction.clamp(0.0, 1.0)),
+                      duration: const Duration(milliseconds: 500),
+                      curve: Curves.linear,
+                      builder:
+                          (BuildContext context, double value, Widget? _) {
+                            return LinearProgressIndicator(
+                              value: value,
+                              minHeight: 4,
+                              backgroundColor:
+                                  Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? AppTheme.trackDark
+                                  : AppTheme.trackLight,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                accent,
+                              ),
+                            );
+                          },
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: secondaryText, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1383,7 +1623,8 @@ class _ActiveSessionCard extends StatelessWidget {
                   p.complete
                       ? '100% · ${session.result.sizeLabel}'
                       : '${p.percentLabel} · ${p.speedLabel} · '
-                            '${p.peers} connected · ${p.peersFound} found',
+                            '${p.seedersConnected} seeders · '
+                            '${p.leechersConnected} leechers',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: secondaryText, fontSize: 12),

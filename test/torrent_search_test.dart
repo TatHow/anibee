@@ -244,7 +244,7 @@ void main() {
       expect(outcome.results.last.seeders, 300);
     });
 
-    test('both sources down reports errors, returns empty', () async {
+    test('all sources down reports errors, returns empty', () async {
       final TorrentSearchService s = TorrentSearchService(
         client: MockClient((http.Request req) async {
           throw const SocketException('no network');
@@ -255,7 +255,7 @@ void main() {
         episode: 7,
       );
       expect(outcome.results, isEmpty);
-      expect(outcome.errors.length, 2);
+      expect(outcome.errors.length, 3);
     });
   });
 
@@ -350,6 +350,157 @@ void main() {
       expect(sorted[1].title, '[G] T - 01 [1080p]');
       expect(sorted[2].title, contains('RAW'));
       expect(sorted[3].title, contains('Sub Only'));
+    });
+  });
+
+  group('parseAniDexJson (0.2.41)', () {
+    const String anidexJson = '''
+[
+  {"filename": "[Erai-raws] Frieren - 07 [1080p]", "filesize": 1476395008,
+   "seeders": 42, "leechers": 3, "completed": 800,
+   "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=x",
+   "info_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "created": "2026-11-30 17:25:50"},
+  {"filename": "[Erai-raws] Frieren - 07 [2160p]", "filesize": "3333333333",
+   "seeders": "12", "leechers": "1", "completed": "200",
+   "magnet": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=x",
+   "info_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "created": "2026-11-30 17:25:50"},
+  {"filename": "[G] No Hash Release", "filesize": 100,
+   "seeders": 5, "leechers": 0, "completed": 1}
+]''';
+
+    test('parses rows with seeders, size, hash and magnet', () {
+      final List<TorrentResult> results =
+          TorrentSearchService.parseAniDexJson(anidexJson);
+      expect(results.length, 2);
+      final TorrentResult first = results.first;
+      expect(first.source, 'AniDex');
+      expect(first.title, '[Erai-raws] Frieren - 07 [1080p]');
+      expect(first.seeders, 42);
+      expect(first.leechers, 3);
+      expect(first.downloads, 800);
+      expect(first.sizeBytes, 1476395008);
+      expect(
+        first.infoHash,
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      );
+      expect(first.magnet, contains('&tr='));
+      expect(first.pubDate, isNotNull);
+      // Numbers as strings parse too.
+      expect(results[1].seeders, 12);
+      expect(results[1].sizeBytes, 3333333333);
+    });
+
+    test('row with no hash and no magnet is skipped', () {
+      final List<TorrentResult> results =
+          TorrentSearchService.parseAniDexJson(anidexJson);
+      expect(
+        results.where(
+          (TorrentResult r) => r.title.contains('No Hash'),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('bad json and wrong envelope parse to empty', () {
+      expect(TorrentSearchService.parseAniDexJson('not json'), isEmpty);
+      expect(
+        TorrentSearchService.parseAniDexJson('{"error": "nope"}'),
+        isEmpty,
+      );
+      expect(TorrentSearchService.parseAniDexJson('[]'), isEmpty);
+    });
+  });
+
+  group('0.2.41 resilience: one source down, others still answer', () {
+    const String anidexJson = '''
+[
+  {"filename": "[Erai-raws] Frieren - 07 [1080p]", "filesize": 1476395008,
+   "seeders": 42, "leechers": 3, "completed": 800,
+   "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=x",
+   "info_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "created": "2026-11-30 17:25:50"}
+]''';
+
+    test('Nyaa down + AnimeTosho 404 still returns AniDex results',
+        () async {
+      final TorrentSearchService s = TorrentSearchService(
+        client: MockClient((http.Request req) async {
+          if (req.url.host == 'nyaa.si') {
+            throw const SocketException('no network');
+          }
+          if (req.url.host == 'animetosho.org') {
+            return http.Response('not found', 404);
+          }
+          if (req.url.host == 'anidex.info') {
+            return http.Response(anidexJson, 200);
+          }
+          return http.Response('not found', 404);
+        }),
+      );
+      final TorrentSearchOutcome outcome = await s.searchEpisode(
+        titles: <String>['Frieren'],
+        episode: 7,
+      );
+      expect(outcome.results.length, 1);
+      expect(outcome.results.first.source, 'AniDex');
+      expect(outcome.results.first.seeders, 42);
+      expect(outcome.errors, contains('Nyaa: no response'));
+      expect(outcome.errors, contains('AnimeTosho: HTTP 404'));
+    });
+  });
+
+  group('0.2.41 seeder-health sort band', () {
+    test('thinly-seeded 4K sorts below well-seeded 1080p', () {
+      final List<TorrentResult> sorted = TorrentSearchService.sortResults(
+        <TorrentResult>[
+          result(title: '[G] T - 01 [2160p]', seeders: 2),
+          result(title: '[G] T - 01 [1080p]', seeders: 300),
+          result(title: '[H] T - 01 [1080p]', seeders: 5),
+        ],
+        false,
+      );
+      expect(sorted[0].seeders, 300);
+      expect(sorted[0].quality, TorrentQuality.q1080);
+      expect(sorted[1].seeders, 5);
+      // The 2-seeder 4K is last despite the higher quality.
+      expect(sorted[2].title, contains('2160p'));
+      expect(sorted[2].seeders, 2);
+    });
+
+    test('healthy 4K still beats healthy 1080p', () {
+      final List<TorrentResult> sorted = TorrentSearchService.sortResults(
+        <TorrentResult>[
+          result(title: '[G] T - 01 [1080p]', seeders: 500),
+          result(title: '[G] T - 01 [2160p]', seeders: 3),
+        ],
+        false,
+      );
+      expect(sorted[0].title, contains('2160p'));
+      expect(sorted[1].title, contains('1080p'));
+    });
+
+    test('same torrent on AniDex + Nyaa dedups to the Nyaa entry', () {
+      final List<TorrentResult> sorted = TorrentSearchService.sortResults(
+        <TorrentResult>[
+          result(
+            title: '[G] T - 01 [1080p]',
+            seeders: 10,
+            source: 'AniDex',
+          ),
+          result(
+            title: '[G] T - 01 [1080p]',
+            seeders: 10,
+            source: 'Nyaa',
+            downloads: 50,
+          ),
+        ],
+        false,
+      );
+      expect(sorted.length, 1);
+      expect(sorted.first.source, 'Nyaa');
+      expect(sorted.first.downloads, 50);
     });
   });
 }

@@ -233,6 +233,25 @@ void main() {
       );
       expect(idle.speedLabel, '0 KB/s');
     });
+
+    test('seeders vs leechers split (0.2.41)', () {
+      const TorrentProgress p = TorrentProgress(
+        fraction: 0.1,
+        downloadedBytes: 100,
+        totalBytes: 1000,
+        speedBytesPerSec: 2800,
+        peers: 22,
+        seedersConnected: 1,
+        paused: false,
+        complete: false,
+      );
+      // The user's case: 22 peers connected at 2.8 KB/s — 1 seeder
+      // doing the uploading, 21 leechers. The split makes that
+      // visible instead of hiding it behind "22 peers".
+      expect(p.seedersConnected, 1);
+      expect(p.leechersConnected, 21);
+      expect(p.speedLabel, '3 KB/s');
+    });
   });
 
   group('Go engine contract (fake engine)', () {

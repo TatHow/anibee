@@ -51,6 +51,26 @@ class _SearchScreenState extends State<SearchScreen> {
   List<Anime> _remote = <Anime>[];
   bool _searching = false;
   bool _remoteFailed = false;
+  // 0.2.41 suggestions: trending anime (AniList TRENDING_DESC,
+  // fetched once when the tab opens) shown while the query is
+  // empty, above recent searches.
+  List<Anime> _trending = <Anime>[];
+  bool _trendingLoaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadTrending());
+  }
+
+  Future<void> _loadTrending() async {
+    final List<Anime> trending = await widget.anilist.fetchTrending();
+    if (!mounted) return;
+    setState(() {
+      _trending = trending;
+      _trendingLoaded = true;
+    });
+  }
 
   static const List<String> _genres = <String>[
     'All',
@@ -176,6 +196,16 @@ class _SearchScreenState extends State<SearchScreen> {
     unawaited(_runRemoteSearch());
   }
 
+  /// 0.2.41: tapping a suggestion opens the anime directly (same
+  /// as tapping its poster card) and records the search when the
+  /// user typed a query to get there.
+  void _openSuggestion(Anime anime) {
+    if (_query.trim().length >= 2) {
+      unawaited(widget.store.addRecentSearch(_query.trim()));
+    }
+    widget.onOpenAnime(anime);
+  }
+
   /// 0.2.25: re-run a recent search — fill the field and search
   /// it (same path as typing it again).
   void _runRecentSearch(String term) {
@@ -283,6 +313,13 @@ class _SearchScreenState extends State<SearchScreen> {
         : AppTheme.textSecondaryLight;
 
     final List<Anime> results = _mergedResults(_localResults());
+    // 0.2.41 sections: Series vs Movies by AniList format
+    // (Anime.isMovie). Local catalogue entries are all series;
+    // remote MOVIE-format results land in Movies.
+    final List<Anime> series =
+        results.where((Anime a) => !a.isMovie).toList();
+    final List<Anime> movies =
+        results.where((Anime a) => a.isMovie).toList();
 
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(900),
@@ -438,6 +475,33 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ),
         const SizedBox(height: 16),
+        // 0.2.41 suggestions: trending anime while the query is
+        // empty — tap one to open it directly. Loads once when
+        // the tab opens; hidden when AniList is unreachable (the
+        // recent searches below still show).
+        if (_query.isEmpty && _trendingLoaded && _trending.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Trending now',
+                  style: TextStyle(
+                    color: primaryText,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final Anime anime in _trending.take(6))
+                  _SuggestionRow(
+                    anime: anime,
+                    onTap: () => _openSuggestion(anime),
+                  ),
+              ],
+            ),
+          ),
         // 0.2.25: recent searches — only when the query is empty
         // (the section is the search-home state). Tapping a term
         // re-runs it; X removes one term; "Clear all" empties the
@@ -529,6 +593,34 @@ class _SearchScreenState extends State<SearchScreen> {
               ],
             ),
           ),
+        // 0.2.41 live suggestions while typing: the top matches
+        // as compact rows (thumb + full title + year/format) —
+        // tap one to open it directly instead of scrolling the
+        // grid. Driven by the same debounced search; the grid
+        // below still shows all results.
+        if (_query.trim().length >= 2 && results.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Suggestions',
+                  style: TextStyle(
+                    color: primaryText,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final Anime anime in results.take(6))
+                  _SuggestionRow(
+                    anime: anime,
+                    onTap: () => _openSuggestion(anime),
+                  ),
+              ],
+            ),
+          ),
         if (_query.isNotEmpty || _filtersActive)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -568,37 +660,23 @@ class _SearchScreenState extends State<SearchScreen> {
             padding: EdgeInsets.symmetric(horizontal: 16),
             child: PosterGridSkeleton(),
           )
-        else
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                mainAxisSpacing: 16,
-                crossAxisSpacing: 12,
-                childAspectRatio: 0.62,
-              ),
-              itemCount: results.length,
-              itemBuilder: (BuildContext context, int index) {
-                final Anime anime = results[index];
-                return PosterCard(
-                  anime: anime,
-                  width: double.infinity,
-                  onTap: () {
-                    // 0.2.25: acting on a search result records the
-                    // search — the user found what they wanted.
-                    // Typing alone never records anything.
-                    if (_query.trim().length >= 2) {
-                      unawaited(widget.store.addRecentSearch(_query.trim()));
-                    }
-                    widget.onOpenAnime(anime);
-                  },
-                );
-              },
+        else ...<Widget>[
+          // 0.2.41 sections: Series and Movies get their own
+          // header + poster grid; a search with only one type
+          // shows only that section.
+          if (series.isNotEmpty)
+            _ResultsSection(
+              title: 'Series',
+              items: series,
+              onOpen: _openSuggestion,
             ),
-          ),
+          if (movies.isNotEmpty)
+            _ResultsSection(
+              title: 'Movies',
+              items: movies,
+              onOpen: _openSuggestion,
+            ),
+        ],
         if (results.isEmpty && !_searching)
           const AppEmptyState(
             icon: Icons.search_off_rounded,
@@ -606,6 +684,150 @@ class _SearchScreenState extends State<SearchScreen> {
             body: 'Spelling check karo, ya genre filter hata ke dekho.',
           ),
       ],
+    );
+  }
+}
+
+/// One search-results section (0.2.41): "Series" or "Movies"
+/// header + the same 3-column poster grid the search used to
+/// show as one list.
+class _ResultsSection extends StatelessWidget {
+  const _ResultsSection({
+    required this.title,
+    required this.items,
+    required this.onOpen,
+  });
+
+  final String title;
+  final List<Anime> items;
+  final ValueChanged<Anime> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color primaryText = isDark
+        ? AppTheme.textPrimaryDark
+        : AppTheme.textPrimaryLight;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '$title · ${items.length}',
+            style: TextStyle(
+              color: primaryText,
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 10),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 16,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.62,
+            ),
+            itemCount: items.length,
+            itemBuilder: (BuildContext context, int index) {
+              final Anime anime = items[index];
+              return PosterCard(
+                anime: anime,
+                width: double.infinity,
+                onTap: () => onOpen(anime),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One suggestion row (0.2.41): small poster thumb + full title
+/// (wraps to 2 lines, never cut with "…") + year/format/score.
+/// Used for both the empty-state trending list and the live
+/// suggestions while typing.
+class _SuggestionRow extends StatelessWidget {
+  const _SuggestionRow({required this.anime, required this.onTap});
+
+  final Anime anime;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color primaryText = isDark
+        ? AppTheme.textPrimaryDark
+        : AppTheme.textPrimaryLight;
+    final Color secondaryText = isDark
+        ? AppTheme.textSecondaryDark
+        : AppTheme.textSecondaryLight;
+    final String meta = <String>[
+      if (anime.year > 0) '${anime.year}',
+      if (anime.isMovie) 'Movie' else 'TV',
+      if (anime.rating > 0) '★ ${anime.rating.toStringAsFixed(1)}',
+    ].join(' · ');
+    return InkWell(
+      key: ValueKey<String>('suggestion-${anime.id}'),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SizedBox(
+              width: 40,
+              height: 56,
+              child: PosterArt(
+                anime: anime,
+                borderRadius: 8,
+                showTitle: false,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    anime.title,
+                    maxLines: 2,
+                    style: TextStyle(
+                      color: primaryText,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                    ),
+                  ),
+                  if (meta.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: secondaryText, fontSize: 12),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(
+                Icons.north_west_rounded,
+                color: secondaryText,
+                size: 18,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

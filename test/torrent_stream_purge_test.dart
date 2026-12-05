@@ -1,5 +1,6 @@
 import 'dart:io';
 
+
 import 'package:anibee/models.dart';
 import 'package:anibee/services/torrent_search.dart';
 import 'package:anibee/services/torrent_service.dart';
@@ -190,5 +191,89 @@ void main() {
       fileSize: 1,
     );
     expect(legacy.belongsTo(blackClover, episode: 9), isFalse);
+  });
+
+  test('deletes stray junk files in the torrents root', () async {
+    final Directory base = Directory('${tmp.path}/downloads/torrents');
+    await base.create(recursive: true);
+    final File stray = File('${base.path}/leftover.mkv');
+    await stray.writeAsBytes(List<int>.filled(400, 0));
+    final int freed = await service.purgeStreamCache(store);
+    expect(freed, 400);
+    expect(await stray.exists(), isFalse);
+  });
+
+  test('keeps explicit download when hash casing differs', () async {
+    final Directory kept = await writeTorrentDir('ABCDEF12', bytes: 500);
+    await store.setDownloadRecord('torrent:abcdef12', <String, dynamic>{
+      'kind': 'torrent',
+      'title': 'Kept',
+      'localPath': '${kept.path}/episode.mkv',
+      'totalBytes': 500,
+    });
+    final int freed = await service.purgeStreamCache(store);
+    expect(freed, 0);
+    expect(await kept.exists(), isTrue);
+  });
+
+  test('streamCacheSizeBytes counts streamed only', () async {
+    await writeTorrentDir('streamhash', bytes: 1000);
+    final Directory kept = await writeTorrentDir('keephash', bytes: 500);
+    await store.setDownloadRecord('torrent:keephash', <String, dynamic>{
+      'kind': 'torrent',
+      'title': 'Kept',
+      'localPath': '${kept.path}/episode.mkv',
+      'totalBytes': 500,
+    });
+    expect(await service.streamCacheSizeBytes(store), 1000);
+  });
+
+  test('cap evicts oldest streamed dirs, keeps downloads + live',
+      () async {
+    final Directory old = await writeTorrentDir('oldhash', bytes: 1000);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    final Directory newer = await writeTorrentDir('newhash', bytes: 1000);
+    final Directory kept = await writeTorrentDir('keephash', bytes: 5000);
+    await store.setDownloadRecord('torrent:keephash', <String, dynamic>{
+      'kind': 'torrent',
+      'title': 'Kept',
+      'localPath': '${kept.path}/episode.mkv',
+      'totalBytes': 5000,
+    });
+    // old was created before newer, so its mtime is older.
+    final int freed = await service.enforceStreamCacheCap(
+      store,
+      capBytes: 1500,
+    );
+    expect(freed, 1000);
+    expect(await old.exists(), isFalse);
+    expect(await newer.exists(), isTrue);
+    expect(await kept.exists(), isTrue);
+  });
+
+  test('stopSession deletes streamed files, keeps downloads',
+      () async {
+    service.attachStore(store);
+    final Directory streamed =
+        await writeTorrentDir('streamhash', bytes: 1000);
+    service.activeSession.value = TorrentSession(
+      result: resultFor('streamhash'),
+      dirPath: streamed.path,
+      fileName: 'episode.mkv',
+      fileSize: 1000,
+    );
+    await service.stopSession();
+    expect(await streamed.exists(), isFalse);
+
+    final Directory kept = await writeTorrentDir('keephash', bytes: 500);
+    final TorrentSession dl = TorrentSession(
+      result: resultFor('keephash'),
+      dirPath: kept.path,
+      fileName: 'episode.mkv',
+      fileSize: 500,
+    )..isDownload = true;
+    service.activeSession.value = dl;
+    await service.stopSession();
+    expect(await kept.exists(), isTrue);
   });
 }

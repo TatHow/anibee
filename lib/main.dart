@@ -41,6 +41,7 @@ void main() async {
   // code, so the files are gone by the next launch at the
   // latest). Explicit Downloads are never touched.
   try {
+    services.torrents.attachStore(store);
     await services.torrents.purgeStreamCache(store);
   } catch (_) {
     // Purge is best-effort — never block launch.

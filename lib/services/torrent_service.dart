@@ -321,6 +321,20 @@ class TorrentService {
   Future<int>? _engineStarting;
   Timer? _pollTimer;
 
+  /// Store attached at launch (main.dart) so session-end cleanup
+  /// can tell streamed temps from explicit Downloads without
+  /// every caller threading the store through.
+  SettingsStore? _store;
+
+  void attachStore(SettingsStore store) => _store = store;
+
+  /// Hard cap for streamed torrent cache left on disk (the live
+  /// session is exempt — a 4K stream itself can exceed this).
+  /// Anything older is evicted LRU-first. Streamed files are
+  /// also deleted at session end and purged at launch, so this
+  /// is the backstop, not the main mechanism.
+  static const int streamCacheCapBytes = 2 * 1024 * 1024 * 1024;
+
   /// Bumped by every [stopSession]: an add whose metadata wait
   /// finishes after a stop (e.g. the user hit Cancel mid-start)
   /// must remove itself instead of becoming the live session.
@@ -629,6 +643,10 @@ class TorrentService {
     activeSession.value = session;
     await _persistSession(session);
     _startPolling(session);
+    // Backstop: streamed cache left by any earlier path must
+    // never grow unbounded (2.4.3, 48 GB incident).
+    final SettingsStore? store = _store;
+    if (store != null) unawaited(enforceStreamCacheCap(store));
     return session;
   }
 
@@ -1061,8 +1079,12 @@ class TorrentService {
     }
   }
 
-  /// Stop the active session. Partial files stay on disk
-  /// (resumable) unless [deleteFiles].
+  /// Stop the active session. Explicit-download partials stay on
+  /// disk (resumable) unless [deleteFiles]. Streamed-only files
+  /// are ALWAYS deleted here (2.4.3): before this they were only
+  /// purged at cold launch / detach, and since iOS keeps the app
+  /// suspended-but-alive for days, every stream in one process
+  /// lifetime accumulated — 48 GB on the user's phone.
   Future<void> stopSession({bool deleteFiles = false}) async {
     _sessionGeneration++;
     final TorrentSession? session = activeSession.value;
@@ -1070,12 +1092,17 @@ class TorrentService {
     _pollTimer = null;
     activeSession.value = null;
     if (session != null) {
-      await _persistSession(session);
+      final bool streamedOnly =
+          !session.isDownload &&
+          (_store == null ||
+              !_isExplicitDownload(_store!, session.result.infoHash));
+      final bool delete = deleteFiles || streamedOnly;
+      if (!delete) await _persistSession(session);
       await _enginePostQuiet(
         '/torrents/${session.result.infoHash}/remove',
-        <String, dynamic>{'deleteFiles': deleteFiles},
+        <String, dynamic>{'deleteFiles': delete},
       );
-      if (deleteFiles) {
+      if (delete) {
         try {
           await Directory(session.dirPath).delete(recursive: true);
         } catch (_) {}
@@ -1270,66 +1297,119 @@ class TorrentService {
     return f.uri.toString();
   }
 
+  /// True when [infoHash] has a Downloads store record (explicit
+  /// Download — keep, any status). Case-insensitive: dir names
+  /// keep the source's hash casing while record keys may differ,
+  /// and a mismatch must never delete a kept download.
+  bool _isExplicitDownload(SettingsStore store, String infoHash) {
+    final String want = storeKeyFor(infoHash).toLowerCase();
+    return store.downloadRecords.keys.any(
+      (String k) => k.toLowerCase() == want,
+    );
+  }
+
+  Future<Directory> _torrentsBaseDir() async {
+    if (_baseDirOverride != null) {
+      return Directory('${_baseDirOverride.path}/downloads/torrents');
+    }
+    final Directory docs = await getApplicationDocumentsDirectory();
+    return Directory('${docs.path}/downloads/torrents');
+  }
+
+  Future<int> _entityBytes(FileSystemEntity e) async {
+    int bytes = 0;
+    try {
+      if (e is File) {
+        bytes += await e.length();
+      } else if (e is Directory) {
+        await for (final FileSystemEntity f in e.list(recursive: true)) {
+          if (f is File) {
+            try {
+              bytes += await f.length();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    return bytes;
+  }
+
+  /// Streamed torrent cache currently on disk (dirs with no
+  /// Downloads record + stray files), for the Settings storage
+  /// row. Includes the live session's dir. Never throws.
+  Future<int> streamCacheSizeBytes(SettingsStore store) async {
+    int total = 0;
+    try {
+      final Directory base = await _torrentsBaseDir();
+      if (!await base.exists()) return 0;
+      await for (final FileSystemEntity e in base.list()) {
+        if (e is Directory) {
+          final String hash = e.path.split(Platform.pathSeparator).last;
+          if (_isExplicitDownload(store, hash)) continue;
+        }
+        total += await _entityBytes(e);
+      }
+    } catch (_) {}
+    return total;
+  }
+
   /// Delete streamed-only torrent files (0.2.40, user request:
   /// "jab app close hoga tab wo automatic delete hojaye" +
-  /// "Stream wali delete ho, Download wali rahe").
+  /// "Stream wali delete ho, Download wali rahe"; 2.4.3 after
+  /// 48 GB accumulated — see [stopSession]).
   ///
   /// A torrent dir under `downloads/torrents/<infoHash>/` is a
   /// streamed temp when it has NO Downloads store record — i.e.
   /// it was only ever played (stream-while-downloading), never
   /// saved with the Download button. Registered downloads
   /// (downloading / paused / downloaded / failed — any record)
-  /// are always kept, whatever their status.
+  /// are always kept, whatever their status. Stray files sitting
+  /// directly in the torrents dir are junk and go too.
   ///
-  /// iOS cannot guarantee code runs at kill time, so this runs on
-  /// app launch (main.dart) and best-effort when the app is
-  /// detached (AppShell) — the files are gone by the next launch
-  /// at the latest, which is what the user sees. Returns the
-  /// bytes freed; records it in the store (Downloads storage
-  /// summary) when > 0. Never throws.
+  /// Runs on app launch (main.dart — this is also the one-time
+  /// cleanup that frees already-accumulated cache), best-effort
+  /// on detach (AppShell), and from Settings → Clear cache.
+  /// Returns the bytes freed; records it in the store (Downloads
+  /// storage summary) when > 0. Never throws.
   Future<int> purgeStreamCache(SettingsStore store) async {
+    _store = store;
     int freed = 0;
     try {
-      final Directory base;
-      if (_baseDirOverride != null) {
-        base = Directory('${_baseDirOverride.path}/downloads/torrents');
-      } else {
-        final Directory docs = await getApplicationDocumentsDirectory();
-        base = Directory('${docs.path}/downloads/torrents');
-      }
+      final Directory base = await _torrentsBaseDir();
       if (!await base.exists()) return 0;
       final String? activeHash =
           activeSession.value?.result.infoHash.toLowerCase();
       await for (final FileSystemEntity e in base.list()) {
-        if (e is! Directory) continue;
-        final String hash = e.path.split(Platform.pathSeparator).last;
-        if (activeHash != null && hash.toLowerCase() == activeHash) {
-          continue; // live session — never delete under the player
-        }
-        if (store.downloadRecordFor(storeKeyFor(hash)) != null) {
-          continue; // explicit Download — keep, any status
-        }
-        int bytes = 0;
-        try {
-          await for (final FileSystemEntity f in e.list(recursive: true)) {
-            if (f is File) {
-              try {
-                bytes += await f.length();
-              } catch (_) {}
-            }
+        if (e is Directory) {
+          final String hash = e.path.split(Platform.pathSeparator).last;
+          if (activeHash != null && hash.toLowerCase() == activeHash) {
+            continue; // live session — never delete under the player
           }
-        } catch (_) {}
-        if (_enginePort != null) {
-          // Engine is up (detached path): drop the torrent there
-          // too. Never starts the engine just to purge.
-          await _enginePostQuiet('/torrents/$hash/remove', <String, dynamic>{
-            'deleteFiles': true,
-          });
+          if (_isExplicitDownload(store, hash)) {
+            continue; // explicit Download — keep, any status
+          }
+          final int bytes = await _entityBytes(e);
+          if (_enginePort != null) {
+            // Engine is up (detached path): drop the torrent there
+            // too. Never starts the engine just to purge.
+            await _enginePostQuiet(
+              '/torrents/$hash/remove',
+              <String, dynamic>{'deleteFiles': true},
+            );
+          }
+          try {
+            await e.delete(recursive: true);
+            freed += bytes;
+          } catch (_) {}
+        } else if (e is File) {
+          // Stray file in the torrents root — not a download
+          // (those live in per-hash dirs), so it is junk.
+          final int bytes = await _entityBytes(e);
+          try {
+            await e.delete();
+            freed += bytes;
+          } catch (_) {}
         }
-        try {
-          await e.delete(recursive: true);
-          freed += bytes;
-        } catch (_) {}
       }
     } catch (_) {
       // Purge is best-effort — never break launch or teardown.
@@ -1339,6 +1419,55 @@ class TorrentService {
         await store.setLastStreamPurge(freed);
       } catch (_) {}
     }
+    return freed;
+  }
+
+  /// Enforce [streamCacheCapBytes] on streamed cache left on
+  /// disk: evict oldest (by dir mtime) streamed dirs until under
+  /// the cap. The live session and explicit Downloads are never
+  /// touched. Backstop for any path that leaves streamed files
+  /// behind; called when a new session begins. Never throws.
+  Future<int> enforceStreamCacheCap(
+    SettingsStore store, {
+    int capBytes = streamCacheCapBytes,
+  }) async {
+    int freed = 0;
+    try {
+      final Directory base = await _torrentsBaseDir();
+      if (!await base.exists()) return 0;
+      final String? activeHash =
+          activeSession.value?.result.infoHash.toLowerCase();
+      final List<(Directory, int, DateTime)> dirs =
+          <(Directory, int, DateTime)>[];
+      int total = 0;
+      await for (final FileSystemEntity e in base.list()) {
+        if (e is! Directory) continue;
+        final String hash = e.path.split(Platform.pathSeparator).last;
+        if (activeHash != null && hash.toLowerCase() == activeHash) {
+          continue;
+        }
+        if (_isExplicitDownload(store, hash)) continue;
+        final int bytes = await _entityBytes(e);
+        DateTime modified;
+        try {
+          modified = (await e.stat()).modified;
+        } catch (_) {
+          modified = DateTime.fromMillisecondsSinceEpoch(0);
+        }
+        dirs.add((e, bytes, modified));
+        total += bytes;
+      }
+      if (total <= capBytes) return 0;
+      dirs.sort((a, b) => a.$3.compareTo(b.$3)); // oldest first
+      for (final (Directory dir, int bytes, DateTime _) in dirs) {
+        if (total <= capBytes) break;
+        try {
+          await dir.delete(recursive: true);
+          total -= bytes;
+          freed += bytes;
+        } catch (_) {}
+      }
+    } catch (_) {}
     return freed;
   }
 

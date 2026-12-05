@@ -381,6 +381,8 @@ class SettingsScreen extends StatelessWidget {
                         onChanged: store.setAutoDeleteDownloads,
                       ),
                     ),
+                    const SettingsDivider(),
+                    _TorrentCacheTile(store: store, services: services),
                   ],
                 ),
                 SettingsSection(
@@ -1319,6 +1321,81 @@ class _SettingsAboutSectionState extends State<SettingsAboutSection> {
                 ),
         ),
       ],
+    );
+  }
+}
+
+/// Torrent cache storage row (2.4.3 safety valve after streamed
+/// torrent files accumulated to 48 GB): shows streamed-cache
+/// size and clears it. Explicit Downloads are never touched.
+class _TorrentCacheTile extends StatefulWidget {
+  const _TorrentCacheTile({required this.store, required this.services});
+
+  final SettingsStore store;
+  final AppServices services;
+
+  @override
+  State<_TorrentCacheTile> createState() => _TorrentCacheTileState();
+}
+
+class _TorrentCacheTileState extends State<_TorrentCacheTile> {
+  int? _bytes;
+  bool _clearing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final int bytes =
+        await widget.services.torrents.streamCacheSizeBytes(widget.store);
+    if (mounted) setState(() => _bytes = bytes);
+  }
+
+  Future<void> _clear() async {
+    if (_clearing) return;
+    setState(() => _clearing = true);
+    final int freed =
+        await widget.services.torrents.purgeStreamCache(widget.store);
+    if (!mounted) return;
+    setState(() => _clearing = false);
+    await _refresh();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          freed > 0
+              ? 'Torrent cache cleared — ${formatBytes(freed)} freed.'
+              : 'Torrent cache is already empty.',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final int? bytes = _bytes;
+    return SettingsTile(
+      title: 'Torrent cache',
+      subtitle: bytes == null
+          ? 'Calculating…'
+          : bytes == 0
+              ? 'Empty — streamed torrents delete automatically'
+              : '${formatBytes(bytes)} used by streamed torrents',
+      leading: ReiconIcon(
+        Reicon.outline.trash,
+        size: 18,
+        color: isDark ? Colors.white : Theme.of(context).colorScheme.primary,
+      ),
+      trailing: TextButton(
+        onPressed: (_clearing || bytes == null || bytes == 0)
+            ? null
+            : _clear,
+        child: Text(_clearing ? 'Clearing…' : 'Clear cache'),
+      ),
     );
   }
 }

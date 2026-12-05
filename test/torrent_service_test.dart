@@ -316,7 +316,9 @@ void main() {
         expect(engine.calls, contains('POST /torrents/aaaa1111/remove'));
         expect(
           engine.bodies['POST /torrents/aaaa1111/remove']!['deleteFiles'],
-          isFalse,
+          // 2.4.3: streamed-only files delete at session end —
+          // keeping them until cold launch accumulated 48 GB.
+          isTrue,
         );
       },
     );

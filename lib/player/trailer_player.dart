@@ -382,6 +382,14 @@ class TrailerPlayer extends ChangeNotifier {
       // deep demuxer cache + cache-pause, so a piece gap pauses
       // cleanly (buffering) instead of freezing video while
       // audio runs on. Online streams keep mpv defaults.
+      // 2.4.6: the engine reader now serves verified bytes only
+      // and blocks at the download frontier, so cache underrun
+      // MUST surface as buffering (cache-pause), never as a skip
+      // to the ending. hr-seek makes resume/stall-switch seeks
+      // land exactly (reader window follows the seek);
+      // stream-lavf-o reconnect makes ffmpeg resume a dropped
+      // loopback connection with a Range request instead of
+      // reporting EOF (premature EOF = jump to ending).
       if (stream.url.contains('127.0.0.1')) {
         final PlatformPlayer? platform = _player.platform;
         if (platform is NativePlayer) {
@@ -395,6 +403,11 @@ class TrailerPlayer extends ChangeNotifier {
             ('cache-pause-initial', 'yes'),
             ('cache-secs', '120'),
             ('demuxer-seekable-cache', 'yes'),
+            ('hr-seek', 'yes'),
+            (
+              'stream-lavf-o',
+              'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
+            ),
           ]) {
             try {
               await platform.setProperty(prop.$1, prop.$2);

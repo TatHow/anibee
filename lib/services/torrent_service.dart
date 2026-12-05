@@ -214,6 +214,11 @@ class TorrentSession {
   /// that was upgraded to a download keeps serving the player.
   bool downloadOnly = false;
 
+  /// Engine mode (2.4.6): 'stream' (sequential window around the
+  /// playhead), 'download' (whole file) or 'prefetch' (whole
+  /// file, background). Mirrors the mode last sent to the engine.
+  String mode = 'stream';
+
   /// Store key (`torrent:<infoHash>`) when [isDownload].
   String? storeKey;
   SettingsStore? store;
@@ -362,11 +367,19 @@ class TorrentService {
   /// ahead during playback.
   static const int _bufferHeadBytes = 2 * 1024 * 1024;
 
-  /// Head-readiness predicate for starting playback (2.4.4).
-  /// Ready when the contiguous head reaches the target, OR when
-  /// plenty has downloaded (>= 32 MiB) and at least the first
-  /// piece is in — the reader prioritizes the playhead from
-  /// there, so waiting longer only delays a playable stream.
+  /// Head-readiness predicate for starting playback. Ready only
+  /// when the CONTIGUOUS head reaches the target (or the file is
+  /// complete when smaller) — playback consumes fetched data in
+  /// order, so scattered downloaded bytes elsewhere in the file
+  /// do not make the start playable.
+  ///
+  /// 2.4.4 had an escape hatch (head > 0 AND >= 32 MiB downloaded
+  /// anywhere) because whole-file Normal priorities left the head
+  /// non-contiguous at 14% downloaded. 2.4.6 stream mode requests
+  /// head-first sequentially, so the head fills first and the
+  /// escape only opened the player onto an immediate frontier
+  /// stall (play a few seconds, corrupt/jump). Removed: fetched
+  /// head plays, then it buffers — never jumps.
   static bool headReady({
     required int headBytes,
     required int downloadedBytes,
@@ -375,8 +388,62 @@ class TorrentService {
     final int target = fileSize > 0 && fileSize < _bufferHeadBytes
         ? fileSize
         : _bufferHeadBytes;
-    if (headBytes >= target) return true;
-    return headBytes > 0 && downloadedBytes >= 32 * 1024 * 1024;
+    return headBytes >= target;
+  }
+
+  /// How long with zero download progress (while waiting for the
+  /// head) counts as a dead swarm (2.4.6). The [DB] Two Heroes
+  /// torrent sat at 4% · 0 KB/s · 0 seeders: tracker-reported
+  /// seeders do not guarantee anyone connects. On stall the start
+  /// fails fast so the caller falls back to the next-best
+  /// matching torrent instead of sitting dead.
+  static const Duration stallLimit = Duration(seconds: 30);
+
+  /// Pure stall predicate for the head wait. Progress is
+  /// downloadedBytes growth (session.lastBytesAt); a slow but
+  /// progressing swarm never stalls.
+  static bool stallDetected({
+    required Duration sinceLastProgress,
+    required Duration elapsed,
+  }) {
+    return elapsed >= stallLimit && sinceLastProgress >= stallLimit;
+  }
+
+  /// Pure predicate for the in-player stall watchdog (2.4.6):
+  /// buffering with no seeders and no speed for [bufferingFor]
+  /// means the swarm died mid-playback — switch torrents instead
+  /// of sitting on a spinner forever.
+  static bool playbackStalled({
+    required TorrentProgress progress,
+    required Duration bufferingFor,
+  }) {
+    return !progress.complete &&
+        progress.seedersConnected == 0 &&
+        progress.speedBytesPerSec < 1024 &&
+        bufferingFor >= const Duration(seconds: 45);
+  }
+
+  /// Pure predicate: mpv reported EOF/completed while the torrent
+  /// file is nowhere near fully downloaded — a premature EOF
+  /// (truncated stream), not the real ending. The player must
+  /// switch/reconnect, never mark watched or autoplay-next.
+  static bool prematureEof(TorrentProgress? progress) {
+    return progress != null && !progress.complete && progress.fraction < 0.99;
+  }
+
+  /// Player buffering label for a torrent stream (2.4.6, user:
+  /// "taki humko pata chale seeders nahi hein" — so we know there
+  /// are no seeders). Shown only while buffering, never as a
+  /// permanent pill. English only.
+  static String bufferingLabel(TorrentProgress p) {
+    final String stats = '${p.speedLabel} · ${p.percentLabel} downloaded';
+    if (p.seedersConnected == 0) {
+      final String peers = p.peers == 0
+          ? '0 seeders · 0 leechers'
+          : '0 seeders · ${p.leechersConnected} leechers';
+      return 'No seeders — waiting for peers…\n$peers · $stats';
+    }
+    return 'Buffering…\n${p.seedersConnected} seeders · $stats';
   }
 
   static const Duration _bufferTimeout = Duration(seconds: 90);
@@ -552,6 +619,7 @@ class TorrentService {
     int? anilistId,
     int? episodeNumber,
     int? seasonNumber,
+    String mode = 'stream',
   }) async {
     final TorrentSession? current = activeSession.value;
     if (current != null &&
@@ -559,6 +627,17 @@ class TorrentService {
             result.infoHash.toLowerCase()) {
       if (current.progress.value.paused) {
         await resumeSession();
+      }
+      // Mode switch on reuse (2.4.6): a stream upgraded to
+      // Download fetches the whole file; a prefetched torrent
+      // promoted to playback goes sequential. A Download being
+      // played keeps downloading whole-file (it is finishing
+      // anyway, and the reader window still prioritizes the
+      // playhead above Normal).
+      if (mode == 'download' && current.mode != 'download') {
+        await _setEngineMode(current, 'download');
+      } else if (mode == 'stream' && current.mode == 'prefetch') {
+        await _setEngineMode(current, 'stream');
       }
       return current;
     }
@@ -582,6 +661,7 @@ class TorrentService {
       anilistId: anilistId,
       episodeNumber: episodeNumber,
       seasonNumber: seasonNumber,
+      mode: mode,
       isStale: () => generation != _sessionGeneration,
     );
     activeSession.value = session;
@@ -606,6 +686,7 @@ class TorrentService {
     int? anilistId,
     int? episodeNumber,
     int? seasonNumber,
+    String mode = 'stream',
     required bool Function() isStale,
   }) async {
     final Directory dir = await _dirFor(result.infoHash);
@@ -661,6 +742,9 @@ class TorrentService {
         // 2.4.4: which file inside a batch pack to stream.
         'episode': episodeNumber ?? 0,
         'season': seasonNumber ?? 0,
+        // 2.4.6: stream = sequential playhead window,
+        // download/prefetch = whole file.
+        'mode': mode,
       }, timeout: _addTimeout);
     } finally {
       dialogTimer?.cancel();
@@ -692,7 +776,7 @@ class TorrentService {
       anilistId: anilistId,
       episodeNumber: episodeNumber,
       seasonNumber: seasonNumber,
-    );
+    )..mode = mode;
     // Seed progress from the persisted partial so a resumed
     // download shows its real % immediately, not 0.
     final Map<String, dynamic>? saved = await _readSessionJson(result.infoHash);
@@ -710,6 +794,16 @@ class TorrentService {
       );
     }
     return session;
+  }
+
+  /// Switch a live session's engine mode (2.4.6). Best-effort:
+  /// a dead engine must never wedge promotion/upgrade paths.
+  Future<void> _setEngineMode(TorrentSession session, String mode) async {
+    session.mode = mode;
+    await _enginePostQuiet(
+      '/torrents/${session.result.infoHash}/mode',
+      <String, dynamic>{'mode': mode},
+    );
   }
 
   /// Start (or resume) streaming [result]: adds it to the engine,
@@ -815,6 +909,7 @@ class TorrentService {
         anilistId: anilistId,
         episodeNumber: episodeNumber,
         seasonNumber: seasonNumber,
+        mode: 'prefetch',
         isStale: stale,
       );
     } catch (e) {
@@ -845,6 +940,17 @@ class TorrentService {
         _prefetchTimer?.cancel();
         _prefetchTimer = null;
         unawaited(_persistSession(session));
+        return;
+      }
+      // 2.4.6: a prefetched swarm that makes no progress for
+      // 90 s is dead — drop it (files deleted) so Next falls
+      // back to auto-pick instead of promoting a corpse.
+      if (!session.isComplete &&
+          DateTime.now().difference(session.lastBytesAt) >=
+              const Duration(seconds: 90) &&
+          DateTime.now().difference(session.startedAt) >=
+              const Duration(seconds: 90)) {
+        unawaited(dropPrefetch());
       }
     });
   }
@@ -893,6 +999,9 @@ class TorrentService {
     }
     if (activeSession.value != null) await stopSession();
     session.downloadOnly = false;
+    // Playback now: sequential window around the playhead
+    // instead of whole-file prefetch fetching (2.4.6).
+    await _setEngineMode(session, 'stream');
     activeSession.value = session;
     await _persistSession(session);
     _startPolling(session);
@@ -950,6 +1059,7 @@ class TorrentService {
       anilistId: meta.anilistId,
       episodeNumber: meta.episodeNumber,
       seasonNumber: meta.seasonNumber,
+      mode: 'download',
     );
     if (!wasActive) session.downloadOnly = true;
     await _registerDownload(session, meta, store);
@@ -966,6 +1076,9 @@ class TorrentService {
     void Function(String)? onStatus,
   }) async {
     final DateTime start = DateTime.now();
+    // Stall clock starts at the wait, not at session creation
+    // (metadata fetch time must not count as download stall).
+    session.lastBytesAt = start;
     while (true) {
       final TorrentProgress p = session.progress.value;
       if (p.complete ||
@@ -978,6 +1091,27 @@ class TorrentService {
       }
       final Duration elapsed = DateTime.now().difference(start);
       final int secs = elapsed.inSeconds;
+      // 2.4.6 stall detection: no download progress for
+      // stallLimit while the head is not ready = dead swarm
+      // (tracker seeders that never connect, [DB] Two Heroes at
+      // 4% · 0 KB/s · 0 seeders). Fail fast so the caller falls
+      // back to the next-best matching torrent instead of
+      // sitting dead until the 90 s buffer timeout.
+      if (stallDetected(
+        sinceLastProgress: DateTime.now().difference(session.lastBytesAt),
+        elapsed: elapsed,
+      )) {
+        await stopSession();
+        throw TorrentException(
+          p.seedersConnected == 0
+              ? 'No seeders — this torrent stopped downloading '
+                    '(${p.percentLabel} · ${p.speedLabel}). '
+                    'Try a different release.'
+              : 'This torrent stopped downloading '
+                    '(${p.percentLabel} · ${p.speedLabel}). '
+                    'Try a different release.',
+        );
+      }
       if (session.maxPeersFound == 0 &&
           p.peers == 0 &&
           p.downloadedBytes == 0 &&
@@ -1001,10 +1135,15 @@ class TorrentService {
           'Connecting to peers… found ${p.peersFound} · '
           'connected 0 · ${secs}s',
         );
+      } else if (p.seedersConnected == 0) {
+        onStatus?.call(
+          'No seeders — waiting for peers… ${p.percentLabel} · '
+          '${p.speedLabel} · ${p.leechersConnected} leechers',
+        );
       } else {
         onStatus?.call(
           'Buffering… ${p.percentLabel} · ${p.speedLabel} · '
-          '${p.peers} peers connected',
+          '${p.seedersConnected} seeders connected',
         );
       }
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -1316,6 +1455,7 @@ class TorrentService {
         'extraTrackers': extraHttpTrackers,
         'episode': session.episodeNumber ?? 0,
         'season': session.seasonNumber ?? 0,
+        'mode': session.mode,
       },
     );
     session.startedAt = DateTime.now();

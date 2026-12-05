@@ -428,16 +428,19 @@ void main() {
       );
     });
 
-    test('14% of a 2160p episode starts even with a short head', () {
-      // JJK S03E12 screenshot: 14% downloaded at 5.3 MB/s, still
-      // buffering under the old 10 MiB contiguous-head gate.
+    test('scattered download with a short head is NOT ready', () {
+      // 2.4.6: the 2.4.4 escape hatch (14% downloaded, short
+      // head) opened the player onto an immediate frontier
+      // stall. Stream mode fetches head-first sequentially now,
+      // so playback waits for the contiguous head: fetched data
+      // plays, then it buffers — never corrupt, never jump.
       expect(
         TorrentService.headReady(
           headBytes: 512 * 1024,
           downloadedBytes: 400 * 1024 * 1024,
           fileSize: 3 * 1024 * 1024 * 1024,
         ),
-        isTrue,
+        isFalse,
       );
     });
 
@@ -471,6 +474,112 @@ void main() {
         ),
         isTrue,
       );
+    });
+  });
+
+  group('2.4.6 stall detection + buffering state', () {
+    TorrentProgress progress({
+      double fraction = 0.04,
+      double speed = 0,
+      int peers = 0,
+      int seeders = 0,
+      bool complete = false,
+    }) {
+      return TorrentProgress(
+        fraction: fraction,
+        downloadedBytes: (fraction * 1000000000).round(),
+        totalBytes: 1000000000,
+        speedBytesPerSec: speed,
+        peers: peers,
+        seedersConnected: seeders,
+        paused: false,
+        complete: complete,
+      );
+    }
+
+    test('no progress for the stall limit is a dead swarm', () {
+      // [DB] Two Heroes: 4% · 0 KB/s · 0 seeders · 0 leechers.
+      expect(
+        TorrentService.stallDetected(
+          sinceLastProgress: const Duration(seconds: 31),
+          elapsed: const Duration(seconds: 31),
+        ),
+        isTrue,
+      );
+      // Still inside the window: keep waiting.
+      expect(
+        TorrentService.stallDetected(
+          sinceLastProgress: const Duration(seconds: 29),
+          elapsed: const Duration(seconds: 60),
+        ),
+        isFalse,
+      );
+      // Slow but progressing never stalls.
+      expect(
+        TorrentService.stallDetected(
+          sinceLastProgress: const Duration(seconds: 2),
+          elapsed: const Duration(minutes: 5),
+        ),
+        isFalse,
+      );
+    });
+
+    test('playback stall needs no seeders, no speed, 45 s buffering', () {
+      expect(
+        TorrentService.playbackStalled(
+          progress: progress(),
+          bufferingFor: const Duration(seconds: 46),
+        ),
+        isTrue,
+      );
+      expect(
+        TorrentService.playbackStalled(
+          progress: progress(),
+          bufferingFor: const Duration(seconds: 44),
+        ),
+        isFalse,
+      );
+      // Seeders connected: buffering is honest, keep waiting.
+      expect(
+        TorrentService.playbackStalled(
+          progress: progress(peers: 5, seeders: 3),
+          bufferingFor: const Duration(minutes: 3),
+        ),
+        isFalse,
+      );
+      // Data still arriving: keep waiting.
+      expect(
+        TorrentService.playbackStalled(
+          progress: progress(speed: 50000),
+          bufferingFor: const Duration(minutes: 3),
+        ),
+        isFalse,
+      );
+    });
+
+    test('premature EOF only when the file is not downloaded', () {
+      expect(TorrentService.prematureEof(progress()), isTrue);
+      expect(
+        TorrentService.prematureEof(progress(fraction: 1, complete: true)),
+        isFalse,
+      );
+      expect(TorrentService.prematureEof(null), isFalse);
+    });
+
+    test('buffering label says no seeders plainly, with numbers', () {
+      final String dead = TorrentService.bufferingLabel(progress());
+      expect(dead, contains('No seeders — waiting for peers…'));
+      expect(dead, contains('0 seeders · 0 leechers'));
+      expect(dead, contains('0 KB/s'));
+      expect(dead, contains('4% downloaded'));
+
+      final String alive = TorrentService.bufferingLabel(
+        progress(fraction: 0.5, speed: 2 * 1024 * 1024, peers: 9, seeders: 7),
+      );
+      expect(alive, contains('Buffering…'));
+      expect(alive, contains('7 seeders'));
+      expect(alive, contains('2.0 MB/s'));
+      expect(alive, contains('50% downloaded'));
     });
   });
 }

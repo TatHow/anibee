@@ -691,11 +691,11 @@ class _DetailScreenState extends State<DetailScreen> {
         torrentSizeBytes: result.sizeBytes,
       );
     } else {
-      final TorrentSession? session = await _startTorrentWithDialog(
-        result,
-        initial,
-      );
-      if (session == null || !mounted) return;
+      final (TorrentResult, TorrentSession)? started =
+          await _startTorrentWithDialog(result, initial);
+      if (started == null || !mounted) return;
+      final TorrentResult played = started.$1;
+      final TorrentSession session = started.$2;
       late final String url;
       try {
         url = _services.torrents.streamUrlFor(session);
@@ -705,15 +705,15 @@ class _DetailScreenState extends State<DetailScreen> {
       }
       stream = ResolvedStream(
         url: url,
-        label: 'Torrent ${result.qualityBadge} • ${result.title}',
+        label: 'Torrent ${played.qualityBadge} • ${played.title}',
         source: 'Torrent',
-        torrentInfoHash: result.infoHash,
-        torrentMagnet: result.magnet,
-        torrentUrl: result.torrentUrl,
-        torrentTitle: result.title,
-        torrentSource: result.source,
-        torrentSeeders: result.seeders,
-        torrentSizeBytes: result.sizeBytes,
+        torrentInfoHash: played.infoHash,
+        torrentMagnet: played.magnet,
+        torrentUrl: played.torrentUrl,
+        torrentTitle: played.title,
+        torrentSource: played.source,
+        torrentSeeders: played.seeders,
+        torrentSizeBytes: played.sizeBytes,
       );
     }
     _torrentMode = true;
@@ -766,22 +766,85 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
-  Future<TorrentSession?> _startTorrentWithDialog(
+  /// Start streaming [result] behind the connecting dialog,
+  /// falling back to the next-best matching torrents when the
+  /// picked swarm is dead (2.4.6: [DB] Two Heroes sat at 4% ·
+  /// 0 KB/s · 0 seeders — tracker seeders that never connect).
+  /// The dialog says "Switching to another torrent…" so the user
+  /// knows why it is waiting. Returns the result that actually
+  /// started (may differ from [result]) + its session.
+  Future<(TorrentResult, TorrentSession)?> _startTorrentWithDialog(
     TorrentResult result,
     Episode episode,
-  ) {
-    return _torrentWithDialog(
-      result,
-      episode,
-      (void Function(String) onStatus) => _services.torrents.startStreaming(
-        result,
-        onStatus: onStatus,
-        animeId: _anime.id,
-        anilistId: _anime.anilistId,
-        episodeNumber: _anime.isMovie ? null : episode.number,
-        seasonNumber: _anime.seasonNumber,
-      ),
-    );
+  ) async {
+    TorrentResult played = result;
+    final TorrentSession? session = await _torrentWithDialog(result, episode, (
+      void Function(String) onStatus,
+    ) async {
+      final Set<String> tried = <String>{};
+      TorrentResult current = result;
+      while (true) {
+        tried.add(current.infoHash.toLowerCase());
+        try {
+          final TorrentSession s = await _services.torrents.startStreaming(
+            current,
+            onStatus: onStatus,
+            animeId: _anime.id,
+            anilistId: _anime.anilistId,
+            episodeNumber: _anime.isMovie ? null : episode.number,
+            seasonNumber: _anime.seasonNumber,
+          );
+          played = current;
+          return s;
+        } on TorrentException {
+          if (tried.length >= 4) rethrow;
+          onStatus('Switching to another torrent…');
+          final TorrentResult? next = await _nextTorrentCandidate(
+            episode,
+            exclude: tried,
+          );
+          if (next == null) rethrow;
+          current = next;
+        }
+      }
+    });
+    if (session == null) return null;
+    return (played, session);
+  }
+
+  /// Next auto-pick candidate for [episode] not in [exclude]
+  /// (lowercase infohashes), same strict matching + healthy-
+  /// seeders ranking as auto-pick. Null when none remain.
+  Future<TorrentResult?> _nextTorrentCandidate(
+    Episode episode, {
+    required Set<String> exclude,
+  }) async {
+    try {
+      final TorrentSearchOutcome outcome = _anime.isMovie
+          ? await _services.torrentSearch.searchMovie(
+              titles: _torrentTitles,
+              year: _anime.year > 0 ? _anime.year : null,
+            )
+          : await _services.torrentSearch.searchEpisode(
+              titles: _torrentTitles,
+              episode: episode.number,
+              season: _anime.seasonNumber,
+            );
+      final List<TorrentResult> candidates =
+          TorrentSearchService.autoPickCandidates(
+            outcome.results,
+            titles: _torrentTitles,
+            isMovie: _anime.isMovie,
+            max: 8,
+          );
+      for (final TorrentResult c in candidates) {
+        if (!exclude.contains(c.infoHash.toLowerCase())) return c;
+      }
+    } catch (_) {
+      // Search failure during fallback: surface the original
+      // start failure instead of a search error.
+    }
+    return null;
   }
 
   /// Run a torrent start (stream or download) behind a progress
@@ -955,12 +1018,17 @@ class _DetailScreenState extends State<DetailScreen> {
   /// "No torrent found for episode N" and resumes the previous
   /// episode instead of getting stuck. Manual selection from the
   /// Torrent tab list is unchanged.
-  Future<ResolvedStream?> _resolveTorrentEpisode(Episode episode) async {
+  Future<ResolvedStream?> _resolveTorrentEpisode(
+    Episode episode, {
+    String? excludeHash,
+  }) async {
     // 2.4.5: the next episode was prefetched while the previous
     // one played — promote it directly (no search, head already
     // downloaded, instant play). Fall through to the normal
     // auto-pick flow when there is no usable prefetch.
-    if (!_anime.isMovie) {
+    // 2.4.6: [excludeHash] is the dead swarm being switched away
+    // from (in-player stall) — never re-pick it.
+    if (!_anime.isMovie && excludeHash == null) {
       try {
         final TorrentSession? prefetched = await _services.torrents
             .playPrefetched(
@@ -992,10 +1060,16 @@ class _DetailScreenState extends State<DetailScreen> {
     }
     final List<TorrentResult> candidates =
         TorrentSearchService.autoPickCandidates(
-          outcome.results,
-          titles: _torrentTitles,
-          isMovie: _anime.isMovie,
-        );
+              outcome.results,
+              titles: _torrentTitles,
+              isMovie: _anime.isMovie,
+              max: excludeHash == null ? 3 : 8,
+            )
+            .where(
+              (TorrentResult r) =>
+                  r.infoHash.toLowerCase() != excludeHash?.toLowerCase(),
+            )
+            .toList();
     for (final TorrentResult result in candidates) {
       final String? local = await _services.torrents.localFileUrl(
         result.infoHash,
@@ -1054,6 +1128,13 @@ class _DetailScreenState extends State<DetailScreen> {
           currentDebrid: _selectedDebrid,
           onServerChanged: _onPlayerServerChanged,
           downloads: _services.downloads,
+          // 2.4.6: live torrent progress for the buffering state
+          // ("No seeders — waiting for peers…") + stall switch.
+          torrentSession: _services.torrents.activeSession,
+          onTorrentStalled: (Episode episode, String excludeHash) async {
+            if (!_torrentMode) return null;
+            return _resolveTorrentEpisode(episode, excludeHash: excludeHash);
+          },
           onResolveEpisode: (Episode episode) async {
             if (_torrentMode) return _resolveTorrentEpisode(episode);
             return _services.resolveEpisode(
@@ -1230,7 +1311,9 @@ class _DetailScreenState extends State<DetailScreen> {
                 // bare Text overflowed the row. Ellipsize it.
                 Flexible(
                   child: Text(
-                    '${_anime.rating} • ${_anime.year} • '
+                    // One decimal always (2.4.6: raw double showed
+                    // "3.8274999999999997" on Two Heroes).
+                    '${_anime.rating.toStringAsFixed(1)} • ${_anime.year} • '
                     '${_anime.episodeCount} eps • TV-13',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

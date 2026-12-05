@@ -18,6 +18,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /torrents/{hash}/status", s.handleStatus)
 	mux.HandleFunc("POST /torrents/{hash}/pause", s.handlePause)
 	mux.HandleFunc("POST /torrents/{hash}/resume", s.handleResume)
+	mux.HandleFunc("POST /torrents/{hash}/mode", s.handleMode)
 	mux.HandleFunc("POST /torrents/{hash}/remove", s.handleRemove)
 	mux.HandleFunc("GET /stream/{hash}", s.handleStream)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +93,10 @@ func (s *server) handleAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("downloadDir is required"))
 		return
 	}
+	if req.Mode != "" && !validMode(req.Mode) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid mode %q", req.Mode))
+		return
+	}
 	// Resolve the infohash up front so the entry can be registered before
 	// the torrent is added / metadata arrives.
 	_, hash, err := s.buildSpec(req)
@@ -122,6 +127,10 @@ func (s *server) handleAdd(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+	} else if req.Mode != "" {
+		// Re-adding a live torrent with a mode (e.g. a stream
+		// upgraded to Download) switches its priorities.
+		e.setMode(req.Mode)
 	}
 	s.waitMetadata(w, r, e)
 }
@@ -169,13 +178,14 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (e *entry) status() statusJSON {
 	e.mu.Lock()
 	t, selected, paused, hasMetadata := e.t, e.selected, e.paused, e.hasMetadata
-	fileSize, snap := e.fileSize, e.snap
+	fileSize, snap, mode := e.fileSize, e.snap, e.mode
 	e.mu.Unlock()
 
 	if t == nil {
 		// Paused (or mid-activation): serve the snapshot, no peers/speed.
 		snap.Paused = paused
 		snap.HasMetadata = hasMetadata
+		snap.Mode = mode
 		snap.PeersConnected = 0
 		snap.PeersFound = 0
 		snap.SeedersConnected = 0
@@ -191,6 +201,7 @@ func (e *entry) status() statusJSON {
 		SeedersConnected: stats.ConnectedSeeders,
 		Paused:           false,
 		HasMetadata:      hasMetadata,
+		Mode:             mode,
 	}
 	st.LeechersConnected = st.PeersConnected - st.SeedersConnected
 	if st.LeechersConnected < 0 {
@@ -301,6 +312,10 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if req.Mode != "" && !validMode(req.Mode) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid mode %q", req.Mode))
+		return
+	}
 	e := s.lookup(hash)
 	if e == nil {
 		if req.DownloadDir == "" || (req.Magnet == "" && req.TorrentPath == "") {
@@ -344,8 +359,39 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+	} else if req.Mode != "" {
+		e.setMode(req.Mode)
 	}
 	s.waitMetadata(w, r, e)
+}
+
+// handleMode switches a torrent's mode (stream/download/prefetch,
+// 2.4.6) on a live or paused entry — prefetch promotion to
+// playback and stream-to-Download upgrades use it. Priorities
+// re-apply immediately when metadata is known.
+func (s *server) handleMode(w http.ResponseWriter, r *http.Request) {
+	hash, err := normalizeHash(r.PathValue("hash"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if r.Body != nil {
+		json.NewDecoder(r.Body).Decode(&body)
+	}
+	if !validMode(body.Mode) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid mode %q", body.Mode))
+		return
+	}
+	e := s.lookup(hash)
+	if e == nil {
+		writeError(w, http.StatusNotFound, fmt.Errorf("unknown torrent %s", hash))
+		return
+	}
+	e.setMode(body.Mode)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": body.Mode})
 }
 
 func (s *server) handleRemove(w http.ResponseWriter, r *http.Request) {
@@ -417,10 +463,23 @@ var contentTypes = map[string]string{
 	".avi":  "video/x-msvideo",
 }
 
-// handleStream serves the selected file with Range support. The anacrolix
-// reader prioritizes pieces at the read head (responsive + readahead) and
-// blocks until the needed pieces arrive; request-context cancellation
-// unblocks it when the player disconnects or seeks away.
+// handleStream serves the selected file with Range support. The
+// anacrolix reader prioritizes pieces at the read head (readahead
+// window) and blocks until the needed pieces arrive; request-context
+// cancellation unblocks it when the player disconnects or seeks away.
+//
+// The reader is deliberately NOT responsive (2.4.6). Responsive
+// mode serves chunks from pieces that have not been hash-verified
+// yet ("Don't wait for pieces to complete and be verified"). At
+// the download frontier — exactly where the playhead sits on a
+// slow swarm — that fed the decoder unverified bytes: corrupt
+// grey/magenta blocks, then the demuxer resyncing/EOFing to the
+// tail ("jitna download huwa utna chalta, pixel break hota aur
+// ending chalajata", Two Heroes stalled at 4% with 0 seeders).
+// Non-responsive reads only ever return verified bytes and block
+// at the frontier, so a slow swarm means buffering, never
+// corruption or a jump to the ending. Regression test:
+// TestStreamServesOnlyVerifiedBytes.
 func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	hash, err := normalizeHash(r.PathValue("hash"))
 	if err != nil {
@@ -445,7 +504,7 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := selected.NewReader()
 	defer reader.Close()
-	reader.SetResponsive()
+	// No SetResponsive: verified bytes only (see above).
 	reader.SetReadahead(streamReadahead)
 	reader.SetContext(r.Context())
 

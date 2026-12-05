@@ -35,7 +35,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const version = "anibee-engine/1.2.0 (anacrolix/torrent v1.64.0)"
+const version = "anibee-engine/1.3.0 (anacrolix/torrent v1.64.0)"
 
 // Version returns the engine version string.
 func Version() string { return version }
@@ -56,6 +56,43 @@ const headPriorityBytes = 16 << 20
 // the connected seeders instead of collapsing throughput onto the
 // few pieces immediately ahead of the player.
 const streamReadahead = 64 << 20
+
+// Torrent modes (2.4.6). The mode decides the selected file's base
+// piece priority:
+//
+//   - modeStream: playback. Base priority None — only the head
+//     pieces (Now), the last pieces (High, for moov/cues) and the
+//     /stream reader's sequential window (Now at the playhead,
+//     Readahead ahead of it, following seeks) are requested. A
+//     slow swarm's whole bandwidth goes to the frontier the
+//     player is about to consume instead of spreading over the
+//     entire file (whole-file Normal was part of the frontier
+//     lag/corrupt/jump reports: at 4% downloaded the pieces were
+//     scattered everywhere except contiguously ahead of the
+//     playhead).
+//   - modeDownload / modePrefetch: fetch the whole file. Base
+//     priority Normal (head/tail still raised), so an explicit
+//     Download completes and a prefetched next episode keeps
+//     downloading past its head while the current one plays.
+//
+// Switching modes on a live torrent (prefetch promotion to
+// playback, stream upgraded to Download) is POST
+// /torrents/{hash}/mode. Empty mode in an add/resume body keeps
+// the entry's current mode, defaulting to download (the pre-2.4.6
+// behaviour) for callers that do not send one.
+const (
+	modeStream   = "stream"
+	modeDownload = "download"
+	modePrefetch = "prefetch"
+)
+
+func validMode(mode string) bool {
+	switch mode {
+	case modeStream, modeDownload, modePrefetch:
+		return true
+	}
+	return false
+}
 
 var global struct {
 	sync.Mutex
@@ -137,29 +174,29 @@ func Start(dataDir string) (int64, error) {
 //     network is not it either. This aligns the remaining knobs
 //     with Seanime's iOS client (internal/torrentstream/client.go)
 //     and removes request-pipeline stalls:
-//     * DisableIPv6: Seanime forces this on iOS/Android. With IPv6
-//       on, DHT/trackers hand us IPv6 peer addresses; on networks
-//       with broken/black-holed IPv6 those dials hang in half-open
-//       slots and "connected" IPv6 peers can trickle, while the
-//       fast IPv4 seeders never get slots.
-//     * DialRateLimiter 20/s (Seanime acceleratedStartup; anacrolix
-//       default is 10/s): reach the good seeders sooner.
-//     * StealRequestGrace 1s (anacrolix default 0): with zero grace
-//       a request can migrate between peers several times inside
-//       one round-trip; each migration is a Cancel that usually
-//       arrives too late, so the chunk lands anyway and is thrown
-//       away as wasted while the stealer re-requests it. Across 32
-//       seeders on a high-latency path that thrash burns the very
-//       throughput it is trying to win. 1s gives each holder one
-//       uninterrupted attempt; a genuinely slow peer still loses
-//       its requests after the grace.
-//     * MaxUnverifiedBytes 64→128 MiB and PieceHashersPerTorrent
-//       2→4: large-piece BluRay torrents must not pause requesting
-//       while a backlog of downloaded pieces waits to be hashed.
-//     * No download/upload rate limiters (defaults stay unlimited):
-//       upload while downloading is tit-for-tat fuel; capping it
-//       gets us choked. Seed stays false (no seeding obligation
-//       after completion — Dart drops/purges streamed torrents).
+//   - DisableIPv6: Seanime forces this on iOS/Android. With IPv6
+//     on, DHT/trackers hand us IPv6 peer addresses; on networks
+//     with broken/black-holed IPv6 those dials hang in half-open
+//     slots and "connected" IPv6 peers can trickle, while the
+//     fast IPv4 seeders never get slots.
+//   - DialRateLimiter 20/s (Seanime acceleratedStartup; anacrolix
+//     default is 10/s): reach the good seeders sooner.
+//   - StealRequestGrace 1s (anacrolix default 0): with zero grace
+//     a request can migrate between peers several times inside
+//     one round-trip; each migration is a Cancel that usually
+//     arrives too late, so the chunk lands anyway and is thrown
+//     away as wasted while the stealer re-requests it. Across 32
+//     seeders on a high-latency path that thrash burns the very
+//     throughput it is trying to win. 1s gives each holder one
+//     uninterrupted attempt; a genuinely slow peer still loses
+//     its requests after the grace.
+//   - MaxUnverifiedBytes 64→128 MiB and PieceHashersPerTorrent
+//     2→4: large-piece BluRay torrents must not pause requesting
+//     while a backlog of downloaded pieces waits to be hashed.
+//   - No download/upload rate limiters (defaults stay unlimited):
+//     upload while downloading is tit-for-tat fuel; capping it
+//     gets us choked. Seed stays false (no seeding obligation
+//     after completion — Dart drops/purges streamed torrents).
 func newClientConfig(dataDir string) *torrent.ClientConfig {
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = dataDir
@@ -195,7 +232,7 @@ func newClientConfig(dataDir string) *torrent.ClientConfig {
 	cfg.Seed = false
 	cfg.NoUpload = false
 	cfg.DownloadRateLimiter = nil // unlimited
-	cfg.HTTPUserAgent = "anibee-engine/1.2.0"
+	cfg.HTTPUserAgent = "anibee-engine/1.3.0"
 	// Respect HTTP_PROXY/HTTPS_PROXY env for tracker announces and web
 	// seeds. Absent on iOS (direct connections there); present in dev/CI
 	// environments that only allow proxied egress.
@@ -248,8 +285,10 @@ type entry struct {
 	torrentPath   string
 	downloadDir   string
 	extraTrackers []string
-	episode       int // requested episode (0 = movie/unknown)
-	season        int // requested season (0 = unknown)
+	episode       int           // requested episode (0 = movie/unknown)
+	season        int           // requested season (0 = unknown)
+	mode          string        // modeStream / modeDownload / modePrefetch
+	pieceLength   int64         // set when metadata lands (mode switches)
 	metaReady     chan struct{} // closed when metadata processed (per activation)
 	done          chan struct{} // closed on deactivate, stops watchMetadata
 
@@ -276,6 +315,9 @@ type addRequest struct {
 	// stream (2.4.4). 0 = movie or unknown: largest video wins.
 	Episode int `json:"episode"`
 	Season  int `json:"season"`
+	// Mode is stream/download/prefetch (2.4.6, see the mode
+	// constants). Empty keeps the entry's current mode.
+	Mode string `json:"mode"`
 }
 
 type addResponse struct {
@@ -301,12 +343,13 @@ type statusJSON struct {
 	// whose bitfield has every piece); the UI shows
 	// "N seeders · M leechers connected" from these two fields.
 	// LeechersConnected = PeersConnected - SeedersConnected.
-	SeedersConnected  int   `json:"seedersConnected"`
-	LeechersConnected int   `json:"leechersConnected"`
-	Complete          bool  `json:"complete"`
-	Paused            bool  `json:"paused"`
-	HeadBytes         int64 `json:"headBytes"`
-	HasMetadata       bool  `json:"hasMetadata"`
+	SeedersConnected  int    `json:"seedersConnected"`
+	LeechersConnected int    `json:"leechersConnected"`
+	Complete          bool   `json:"complete"`
+	Paused            bool   `json:"paused"`
+	HeadBytes         int64  `json:"headBytes"`
+	HasMetadata       bool   `json:"hasMetadata"`
+	Mode              string `json:"mode"`
 }
 
 // buildSpec turns an add request into a TorrentSpec + infohash. For magnets
@@ -453,6 +496,11 @@ func (s *server) activate(e *entry, req addRequest) error {
 	e.extraTrackers = req.ExtraTrackers
 	e.episode = req.Episode
 	e.season = req.Season
+	if req.Mode != "" {
+		e.mode = req.Mode
+	} else if e.mode == "" {
+		e.mode = modeDownload
+	}
 	e.metaReady = make(chan struct{})
 	e.done = make(chan struct{})
 	e.lastReadBytes = 0
@@ -478,17 +526,11 @@ func (s *server) watchMetadata(e *entry, t *torrent.Torrent, metaReady, done cha
 	files := t.Files()
 	selected := selectFile(files, e.season, e.episode)
 
-	// Only the selected file downloads; everything else is priority none.
-	// (Pieces shared with neighbouring files still arrive as part of the
-	// selected file's edge pieces.)
-	for _, f := range files {
-		if f == selected {
-			f.SetPriority(torrent.PiecePriorityNormal)
-		} else {
-			f.SetPriority(torrent.PiecePriorityNone)
-		}
-	}
-	prioritizeHead(selected, info.PieceLength)
+	e.mu.Lock()
+	mode := e.mode
+	e.pieceLength = info.PieceLength
+	e.mu.Unlock()
+	applyPriorities(files, selected, mode, info.PieceLength)
 
 	fileList := make([]fileJSON, 0, len(files))
 	for _, f := range files {
@@ -542,10 +584,10 @@ func headPieceCount(pieceLength int64, totalPieces int) int {
 // prioritizeHead raises priority on the selected file's head pieces
 // (PiecePriorityNow, see headPieceCount) and its last couple of pieces
 // (PiecePriorityHigh, for mp4 moov-at-end / mkv cues), so playback can
-// start and seek metadata is present early. The rest of the file stays
-// PiecePriorityNormal, so the engine still fetches broadly — the head
-// is first, not the only thing requested. The /stream reader's
-// responsive readahead handles the playhead from there.
+// start and seek metadata is present early. These explicit piece
+// priorities sit above the file's base priority in every mode; the
+// /stream reader's sequential window handles the playhead from
+// there.
 func prioritizeHead(f *torrent.File, pieceLength int64) {
 	if pieceLength <= 0 {
 		return
@@ -561,6 +603,44 @@ func prioritizeHead(f *torrent.File, pieceLength int64) {
 			p.SetPriority(torrent.PiecePriorityHigh)
 		}
 		i++
+	}
+}
+
+// applyPriorities sets file priorities for [mode] (2.4.6, see the
+// mode constants): only the selected file ever downloads; in
+// stream mode its base priority is None so requests concentrate
+// in the head/tail explicit pieces + the reader's sequential
+// window, while download/prefetch keep the whole file Normal.
+// (Pieces shared with neighbouring files still arrive as part of
+// the selected file's edge pieces.)
+func applyPriorities(files []*torrent.File, selected *torrent.File, mode string, pieceLength int64) {
+	for _, f := range files {
+		if f != selected {
+			f.SetPriority(torrent.PiecePriorityNone)
+		}
+	}
+	if selected == nil {
+		return
+	}
+	if mode == modeStream {
+		selected.SetPriority(torrent.PiecePriorityNone)
+	} else {
+		selected.SetPriority(torrent.PiecePriorityNormal)
+	}
+	prioritizeHead(selected, pieceLength)
+}
+
+// setMode switches a live entry's mode and re-applies priorities
+// when metadata (and thus the selected file) is already known.
+// Before metadata it only records the mode; watchMetadata applies
+// it when the file is selected.
+func (e *entry) setMode(mode string) {
+	e.mu.Lock()
+	e.mode = mode
+	t, selected, pieceLength := e.t, e.selected, e.pieceLength
+	e.mu.Unlock()
+	if t != nil && selected != nil {
+		applyPriorities(t.Files(), selected, mode, pieceLength)
 	}
 }
 

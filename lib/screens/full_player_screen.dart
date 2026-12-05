@@ -5,6 +5,7 @@ import 'dart:ui';
 
 import 'package:anibee_mpv_pip/anibee_mpv_pip.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -19,6 +20,7 @@ import '../services/cast_relay.dart';
 import '../services/cast_service.dart';
 import '../services/download_service.dart';
 import '../services/miruro_resolver.dart';
+import '../services/torrent_service.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/episode_card.dart';
@@ -119,6 +121,8 @@ class FullPlayerScreen extends StatefulWidget {
     this.onEpisodeChanged,
     this.stream,
     this.onResolveEpisode,
+    this.torrentSession,
+    this.onTorrentStalled,
     this.resolver,
     this.onServerChanged,
     this.subDub = 'Sub',
@@ -142,7 +146,6 @@ class FullPlayerScreen extends StatefulWidget {
   /// directly instead.
   final DownloadService? downloads;
 
-
   /// AniList service (0.2.4): resolves malId for AniSkip when the
   /// anime has an anilistId but no malId (the local catalogue). Null
   /// in tests — AniSkip is then skipped.
@@ -161,6 +164,17 @@ class FullPlayerScreen extends StatefulWidget {
 
   /// Resolve the stream for a newly selected episode (M2).
   final Future<ResolvedStream?> Function(Episode episode)? onResolveEpisode;
+
+  /// Live torrent session (2.4.6): drives the buffering state
+  /// ("No seeders — waiting for peers…" with live numbers) and
+  /// the stall watchdog. Null in tests / online-only playback.
+  final ValueListenable<TorrentSession?>? torrentSession;
+
+  /// The playing torrent's swarm died (2.4.6): resolve the same
+  /// episode from another torrent, excluding [excludeHash].
+  /// Null result = keep waiting on the current torrent.
+  final Future<ResolvedStream?> Function(Episode episode, String excludeHash)?
+  onTorrentStalled;
 
   /// Miruro resolver (shared with Detail) — used to fetch English
   /// subtitles when the playing stream has none. Created on the spot
@@ -226,6 +240,16 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// 0.2.27: guards the reconnect against running twice (the
   /// lifecycle resume and the Retry button can both fire it).
   bool _reconnectInFlight = false;
+
+  /// 2.4.6 torrent stall watchdog: when the current buffering
+  /// stretch began (null = not buffering), the periodic check,
+  /// and the in-flight switch guard. Buffering with no seeders
+  /// and no speed for 45 s switches to another torrent instead
+  /// of sitting dead; a premature EOF switches immediately.
+  DateTime? _bufferingSince;
+  Timer? _torrentWatchdogTimer;
+  bool _torrentSwitchInFlight = false;
+  bool _switchingTorrent = false;
 
   /// 0.2.27: set when the app is backgrounded (pause +
   /// background is the phone-proven repro for the mid-playback
@@ -615,6 +639,11 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     _completedSub = _player.stream.completed.listen((bool done) {
       if (done) _onPlaybackCompleted();
     });
+    // 2.4.6: torrent stall watchdog (see _checkTorrentStall).
+    _torrentWatchdogTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _checkTorrentStall(),
+    );
     _scheduleHide();
     // 0.2.4: real AniSkip data for the first episode (best-effort,
     // silent — no data simply means no Skip button).
@@ -627,6 +656,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     _positionSub?.cancel();
     _durationSub?.cancel();
     _completedSub?.cancel();
+    _torrentWatchdogTimer?.cancel();
     _castConnectionSub?.cancel();
     _castMediaSub?.cancel();
     _hideTimer?.cancel();
@@ -774,6 +804,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     }
     if (pos.inSeconds > 10 && pos < dur - const Duration(seconds: 20)) {
       _saveInProgress(pos, dur);
+    } else if (pos >= dur - const Duration(seconds: 20) &&
+        TorrentService.prematureEof(_torrentProgress())) {
+      // 2.4.6: position at the end but the torrent is not
+      // downloaded — a jump/truncation, not a watched episode.
+      // Never mark completed from it; keep the resume honest by
+      // saving nothing (the last periodic save stands).
+      return;
     } else if (pos >= dur - const Duration(seconds: 20)) {
       unawaited(_store.clearResumeSeconds(_resumeKey));
       unawaited(_store.clearResumeDuration(_resumeKey));
@@ -1577,6 +1614,88 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     _pokeControls();
   }
 
+  /// Live progress of the torrent behind the current stream, or
+  /// null when not torrent playback / session already moved on.
+  TorrentProgress? _torrentProgress() {
+    final ResolvedStream? s = _currentStream;
+    if (s == null || !s.isTorrent) return null;
+    final TorrentSession? session = widget.torrentSession?.value;
+    if (session == null) return null;
+    if (s.torrentInfoHash != null &&
+        session.result.infoHash.toLowerCase() !=
+            s.torrentInfoHash!.toLowerCase()) {
+      return null;
+    }
+    return session.progress.value;
+  }
+
+  /// 2.4.6 stall watchdog (5 s tick): buffering is honest when
+  /// seeders are feeding it; buffering with NO seeders and NO
+  /// speed for 45 s is a dead swarm — switch torrents instead of
+  /// sitting on a spinner (user: seeders nahi hein toh video
+  /// play na ho, ending pe na jaye — wait, and say so).
+  void _checkTorrentStall() {
+    if (!mounted || _casting || _torrentSwitchInFlight) return;
+    final TorrentProgress? p = _torrentProgress();
+    if (p == null || p.complete || !_player.state.buffering) {
+      _bufferingSince = null;
+      return;
+    }
+    _bufferingSince ??= DateTime.now();
+    if (TorrentService.playbackStalled(
+      progress: p,
+      bufferingFor: DateTime.now().difference(_bufferingSince!),
+    )) {
+      unawaited(_switchTorrentAfterStall());
+    }
+  }
+
+  /// Switch the current episode to another torrent (excluding
+  /// the dead one), preserving position. No candidate = keep
+  /// waiting on the current swarm with the no-seeders state up;
+  /// the watchdog retries after another stall window.
+  Future<void> _switchTorrentAfterStall() async {
+    if (_torrentSwitchInFlight || !mounted) return;
+    final ResolvedStream? current = _currentStream;
+    final String? hash = current?.torrentInfoHash;
+    if (current == null || !current.isTorrent || hash == null) return;
+    if (widget.onTorrentStalled == null) return;
+    _torrentSwitchInFlight = true;
+    _bufferingSince = null;
+    final Duration resumeAt = _player.state.position;
+    setState(() {
+      _switchingTorrent = true;
+      _resolving = true;
+    });
+    try {
+      final ResolvedStream? stream = await widget.onTorrentStalled!(
+        _currentEpisode,
+        hash,
+      );
+      if (!mounted) return;
+      if (stream == null) {
+        _snack('No seeders — waiting for peers…');
+        return;
+      }
+      _currentStream = stream;
+      await _loadStream(stream);
+      if (!mounted) return;
+      if (resumeAt > const Duration(seconds: 5)) {
+        unawaited(_player.seek(resumeAt));
+      }
+      unawaited(_player.play());
+      _pokeControls();
+    } finally {
+      _torrentSwitchInFlight = false;
+      if (mounted) {
+        setState(() {
+          _switchingTorrent = false;
+          _resolving = false;
+        });
+      }
+    }
+  }
+
   /// End of playback (mpv `completed` at EOF, 0.2.10): the player
   /// PAUSES and the Up-next card shows — the episode NEVER restarts.
   /// (Before this, `PlaylistMode.single` looped the media, so EP 2
@@ -1591,6 +1710,15 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// - No next episode (last one): just pause, no card.
   void _onPlaybackCompleted() {
     if (!mounted) return;
+    // 2.4.6: EOF while the torrent file is nowhere near fully
+    // downloaded is a truncated stream, NOT the ending — switch
+    // torrents instead of pausing at the credits, marking the
+    // episode watched and autoplaying next (the jump-to-ending
+    // report). Fetched data plays; the frontier buffers.
+    if (TorrentService.prematureEof(_torrentProgress())) {
+      unawaited(_switchTorrentAfterStall());
+      return;
+    }
     unawaited(_player.pause());
     _saveProgress();
     _pokeControls();
@@ -3329,31 +3457,31 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
-            ),
-          ),
-          _StepperButton(icon: Icons.remove_rounded, onTap: onMinus),
-          SizedBox(
-            width: 56,
-            child: Text(
-              value,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                ),
               ),
-            ),
+              _StepperButton(icon: Icons.remove_rounded, onTap: onMinus),
+              SizedBox(
+                width: 56,
+                child: Text(
+                  value,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              _StepperButton(icon: Icons.add_rounded, onTap: onPlus),
+            ],
           ),
-          _StepperButton(icon: Icons.add_rounded, onTap: onPlus),
-        ],
-      ),
         ),
         const SettingsDivider(),
       ],
@@ -3373,49 +3501,49 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
-            ),
-          ),
-          DropdownButton<T>(
-            value: value,
-            dropdownColor: const Color(0xFF23232F),
-            style: const TextStyle(color: Colors.white, fontSize: 14),
-            underline: const SizedBox.shrink(),
-            // 0.2.8: the selected value carries an accent checkmark in
-            // the menu, like the premium pickers — the current choice
-            // is obvious at a glance instead of a flat list. The
-            // accent comes from the theme (the Settings accent
-            // picker), never hardcoded.
-            items: <DropdownMenuItem<T>>[
-              for (final DropdownMenuItem<T> item in items)
-                DropdownMenuItem<T>(
-                  value: item.value,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      item.child,
-                      if (item.value == value) ...<Widget>[
-                        const SizedBox(width: 10),
-                        Icon(
-                          Icons.check_rounded,
-                          size: 16,
-                          color: Theme.of(context).colorScheme.primary,
-                        ),
-                      ],
-                    ],
-                  ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
                 ),
+              ),
+              DropdownButton<T>(
+                value: value,
+                dropdownColor: const Color(0xFF23232F),
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+                underline: const SizedBox.shrink(),
+                // 0.2.8: the selected value carries an accent checkmark in
+                // the menu, like the premium pickers — the current choice
+                // is obvious at a glance instead of a flat list. The
+                // accent comes from the theme (the Settings accent
+                // picker), never hardcoded.
+                items: <DropdownMenuItem<T>>[
+                  for (final DropdownMenuItem<T> item in items)
+                    DropdownMenuItem<T>(
+                      value: item.value,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          item.child,
+                          if (item.value == value) ...<Widget>[
+                            const SizedBox(width: 10),
+                            Icon(
+                              Icons.check_rounded,
+                              size: 16,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+                onChanged: onChanged,
+              ),
             ],
-            onChanged: onChanged,
           ),
-        ],
-      ),
         ),
         const SettingsDivider(),
       ],
@@ -3756,12 +3884,76 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                   stream: _player.stream.buffering,
                   initialData: _player.state.buffering,
                   builder: (BuildContext context, AsyncSnapshot<bool> snap) {
-                    if (snap.data == true) {
+                    if (snap.data != true) return const SizedBox.shrink();
+                    // 2.4.6: torrent buffering says WHY it waits —
+                    // seeders/speed/downloaded, or plainly that
+                    // there are no seeders (user: "taki humko pata
+                    // chale seeders nahi hein"). Buffering-only,
+                    // never a permanent pill (0.2.40). The session
+                    // listenable keeps the numbers live.
+                    final ValueListenable<TorrentSession?>? sessionListenable =
+                        widget.torrentSession;
+                    if (sessionListenable == null ||
+                        !(_currentStream?.isTorrent ?? false)) {
                       return const Center(
                         child: CircularProgressIndicator(color: Colors.white),
                       );
                     }
-                    return const SizedBox.shrink();
+                    return Center(
+                      child: ValueListenableBuilder<TorrentSession?>(
+                        valueListenable: sessionListenable,
+                        builder:
+                            (
+                              BuildContext context,
+                              TorrentSession? session,
+                              Widget? _,
+                            ) {
+                              if (session == null) {
+                                return const CircularProgressIndicator(
+                                  color: Colors.white,
+                                );
+                              }
+                              return ValueListenableBuilder<TorrentProgress>(
+                                valueListenable: session.progress,
+                                builder:
+                                    (
+                                      BuildContext context,
+                                      TorrentProgress progress,
+                                      Widget? _,
+                                    ) {
+                                      final TorrentProgress? p =
+                                          _torrentProgress();
+                                      return Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          const CircularProgressIndicator(
+                                            color: Colors.white,
+                                          ),
+                                          if (p != null) ...<Widget>[
+                                            const SizedBox(height: 14),
+                                            Text(
+                                              TorrentService.bufferingLabel(p),
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w700,
+                                                shadows: <Shadow>[
+                                                  Shadow(
+                                                    color: Colors.black87,
+                                                    blurRadius: 8,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      );
+                                    },
+                              );
+                            },
+                      ),
+                    );
                   },
                 ),
               // 0.2.7: the app's own subtitle overlay (styled from
@@ -3792,7 +3984,12 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                       const SizedBox(width: 12),
                       Text(
                         // 0.2.27: a reconnect says what it is doing.
-                        _reconnecting ? 'Reconnecting…' : 'Finding sources…',
+                        // 2.4.6: a dead-swarm switch says so too.
+                        _switchingTorrent
+                            ? 'Switching to another torrent…'
+                            : _reconnecting
+                            ? 'Reconnecting…'
+                            : 'Finding sources…',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 15,

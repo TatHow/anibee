@@ -1,3 +1,4 @@
+// ignore_for_file: prefer_initializing_formals
 import 'package:flutter/material.dart';
 
 class Anime {
@@ -23,10 +24,10 @@ class Anime {
     // 0.2.36: torrent movie matching needs the AniList format
     // (MOVIE = title-only search, no episode number) and the Romaji
     // title variant (e.g. `Kimi no Na wa` beside `Your Name`).
-    this.isMovie = false,
+    bool isMovie = false,
     this.romajiTitle,
     this.synonyms = const <String>[],
-  });
+  }) : _isMovie = isMovie;
 
   final String id;
   final String title;
@@ -69,9 +70,14 @@ class Anime {
   final String? nextEpisodeIn;
   final String? nextEpisodeAt;
 
+  final bool _isMovie;
+
   /// AniList format == MOVIE (0.2.36): torrent search is by title
-  /// only, no episode number.
-  final bool isMovie;
+  /// only, no episode number. Guarded (2.4.5): an entry with
+  /// many episodes is a series whatever a source claimed — MHA
+  /// (138 eps) must never take the context-free movie torrent
+  /// path that dumps giant season packs.
+  bool get isMovie => _isMovie && episodeCount <= 1;
 
   /// Romaji title from AniList (null when unknown / same as [title]).
   final String? romajiTitle;
@@ -169,7 +175,8 @@ class Anime {
       rating: (json['rating'] as num?)?.toDouble() ?? 0,
       year: (json['year'] as num?)?.toInt() ?? 0,
       episodeCount: (json['episodeCount'] as num?)?.toInt() ?? 0,
-      genres: (json['genres'] as List<dynamic>?)
+      genres:
+          (json['genres'] as List<dynamic>?)
               ?.map((dynamic e) => e.toString())
               .toList() ??
           <String>[],
@@ -187,7 +194,8 @@ class Anime {
       nextEpisodeAt: json['nextEpisodeAt'] as String?,
       isMovie: json['isMovie'] as bool? ?? false,
       romajiTitle: json['romajiTitle'] as String?,
-      synonyms: (json['synonyms'] as List<dynamic>?)
+      synonyms:
+          (json['synonyms'] as List<dynamic>?)
               ?.map((dynamic e) => e.toString())
               .toList() ??
           const <String>[],

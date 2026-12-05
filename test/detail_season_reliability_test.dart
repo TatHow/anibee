@@ -39,6 +39,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
   setUpAll(() {
     MediaKit.ensureInitialized();
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -166,12 +170,10 @@ void main() {
   /// The failures apply to the season-walk (relations) queries
   /// ONLY — the Detail page also calls mediaById for its header,
   /// and that call succeeding is not what this test is about.
-  AniListService mockAnilist({
-    int failFirst = 0,
-    bool Function()? failAll,
-  }) {
+  AniListService mockAnilist({int failFirst = 0, bool Function()? failAll}) {
     int relationRequests = 0;
     return AniListService(
+      seasonRetryDelays: const <Duration>[Duration.zero],
       client: MockClient((http.Request req) async {
         final String body = req.body;
         final RegExpMatch? m = RegExp(r'Media\(id:(\d+)').firstMatch(body);
@@ -209,11 +211,8 @@ void main() {
   /// Wait until [condition] holds, advancing fake time (the 1 s hop
   /// retry runs on the fake clock) and letting the mock HTTP chain
   /// progress, like detail_season_selector_test's pumpDetail loop.
-  Future<void> waitFor(
-    WidgetTester tester,
-    bool Function() condition,
-  ) async {
-    for (int i = 0; i < 40; i++) {
+  Future<void> waitFor(WidgetTester tester, bool Function() condition) async {
+    for (int i = 0; i < 200; i++) {
       if (condition()) return;
       await tester.runAsync(
         () => Future.delayed(const Duration(milliseconds: 250)),
@@ -254,38 +253,45 @@ void main() {
       final AniListService anilist = mockAnilist(failFirst: 1);
       final List<SeasonInfo>? seasons = await anilist.fetchSeasons(101922);
       expect(seasons, isNotNull);
-      expect(
-        seasons!.map((SeasonInfo s) => s.id).toList(),
-        <int>[101922, 142329, 145139, 166240],
-      );
-      expect(
-        seasons.map((SeasonInfo s) => s.episodes).toList(),
-        <int>[26, 11, 11, 8],
-      );
+      expect(seasons!.map((SeasonInfo s) => s.id).toList(), <int>[
+        101922,
+        142329,
+        145139,
+        166240,
+      ]);
+      expect(seasons.map((SeasonInfo s) => s.episodes).toList(), <int>[
+        26,
+        11,
+        11,
+        8,
+      ]);
     });
 
-    test('returns an empty list (not null) for a single-season title', () async {
-      final AniListService anilist = AniListService(
-        client: MockClient((http.Request req) async {
-          return http.Response(
-            jsonEncode(<String, dynamic>{
-              'data': <String, dynamic>{
-                'Media': <String, dynamic>{
-                  'id': 1,
-                  'title': <String, dynamic>{'romaji': 'Solo'},
-                  'format': 'TV',
-                  'episodes': 12,
-                  'seasonYear': 2024,
-                  'relations': <String, dynamic>{'edges': <Object>[]},
+    test(
+      'returns an empty list (not null) for a single-season title',
+      () async {
+        final AniListService anilist = AniListService(
+          client: MockClient((http.Request req) async {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'data': <String, dynamic>{
+                  'Media': <String, dynamic>{
+                    'id': 1,
+                    'title': <String, dynamic>{'romaji': 'Solo'},
+                    'format': 'TV',
+                    'episodes': 12,
+                    'seasonYear': 2024,
+                    'relations': <String, dynamic>{'edges': <Object>[]},
+                  },
                 },
-              },
-            }),
-            200,
-          );
-        }),
-      );
-      expect(await anilist.fetchSeasons(1), isEmpty);
-    });
+              }),
+              200,
+            );
+          }),
+        );
+        expect(await anilist.fetchSeasons(1), isEmpty);
+      },
+    );
   });
 
   group('catalogue (2.4)', () {
@@ -334,10 +340,7 @@ void main() {
   testWidgets('rate limit shows the retry row; Retry loads the pills '
       'once AniList recovers', (WidgetTester tester) async {
     bool failing = true;
-    await pumpDetail(
-      tester,
-      servicesFor(mockAnilist(failAll: () => failing)),
-    );
+    await pumpDetail(tester, servicesFor(mockAnilist(failAll: () => failing)));
     await waitFor(
       tester,
       () => find.textContaining('Seasons failed to load').evaluate().isNotEmpty,

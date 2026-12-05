@@ -104,6 +104,10 @@ class _DetailScreenState extends State<DetailScreen> {
   /// when the player closes.
   bool _torrentMode = false;
 
+  /// Bumped to invalidate an in-flight next-episode prefetch
+  /// search (season change / leaving the page / new play).
+  int _prefetchToken = 0;
+
   SettingsStore get _store => widget.store;
   AppServices get _services => widget.services;
 
@@ -251,9 +255,25 @@ class _DetailScreenState extends State<DetailScreen> {
       setState(() => _seasonsLoading = false);
       return;
     }
-    final List<SeasonInfo>? seasons = await _services.anilist.fetchSeasons(
-      anilistId,
-    );
+    // 2.4.5: progressive pills as the chain resolves + auto-retry
+    // (resuming the partial walk) before ever showing the failed
+    // row — MHA's 7-season walk died on rate limits and left a
+    // flat 138-episode list.
+    List<SeasonInfo>? seasons;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      seasons = await _services.anilist.fetchSeasons(
+        anilistId,
+        onPartial: (List<SeasonInfo> partial) {
+          if (!mounted || _seasons.length >= partial.length) return;
+          setState(() => _seasons = partial);
+        },
+      );
+      if (seasons != null || !mounted) break;
+      if (attempt < 2) {
+        await Future<void>.delayed(Duration(seconds: attempt == 0 ? 3 : 8));
+        if (!mounted) return;
+      }
+    }
     if (!mounted) return;
     if (seasons == null) {
       // The walk failed (not "one season") — show the retry row.
@@ -263,20 +283,21 @@ class _DetailScreenState extends State<DetailScreen> {
       });
       return;
     }
-    if (seasons.length > 1) {
+    final List<SeasonInfo> chain = seasons;
+    if (chain.length > 1) {
       // 0.2.30: heal the season number for entries opened from
       // Search / Continue Watching, which never carried one —
       // without it the title-based resolvers play S1.
       final int? number = _anime.anilistId == null
           ? null
-          : seasonNumberFor(_anime.anilistId!, seasons);
+          : seasonNumberFor(_anime.anilistId!, chain);
       // The current season is the resolved id — NOT _anime.anilistId,
       // which is null for entries that resolved by title (the MHA
       // catalogue case); force-unwrapping it crashed _loadSeasons.
       final int currentId = anilistId;
-      final SeasonInfo current = seasons.firstWhere(
+      final SeasonInfo current = chain.firstWhere(
         (SeasonInfo s) => s.id == currentId,
-        orElse: () => seasons.first,
+        orElse: () => chain.first,
       );
       // The chain knows the current season's true episode count —
       // rebuild the flat list when the opener's count was a merged
@@ -284,7 +305,7 @@ class _DetailScreenState extends State<DetailScreen> {
       final bool rebuildEpisodes =
           current.episodes > 0 && current.episodes != _anime.episodeCount;
       setState(() {
-        _seasons = seasons;
+        _seasons = chain;
         if (number != null && _anime.seasonNumber != number) {
           _anime = _anime.copyWith(seasonNumber: number);
         }
@@ -385,6 +406,8 @@ class _DetailScreenState extends State<DetailScreen> {
     // 0.2.30: carry the chain position into the new entry — the
     // resolvers need it to tell S2+ from S1 (same title).
     final int at = _seasons.indexWhere((SeasonInfo s) => s.id == season.id);
+    _prefetchToken++;
+    unawaited(_services.torrents.dropPrefetch());
     setState(() {
       _anime = next.copyWith(
         seasonNumber: at >= 0 ? at + 1 : next.seasonNumber,
@@ -400,6 +423,9 @@ class _DetailScreenState extends State<DetailScreen> {
 
   @override
   void dispose() {
+    _prefetchToken++;
+    // Leaving the anime: the prefetched next episode is stale.
+    unawaited(_services.torrents.dropPrefetch());
     _connectTimer?.cancel();
     _trailer.dispose();
     super.dispose();
@@ -693,6 +719,9 @@ class _DetailScreenState extends State<DetailScreen> {
     _torrentMode = true;
     _store.markProgress(_anime, initial.number);
     _autoStatus(initial);
+    // 2.4.5: fetch the next episode's torrent in the background
+    // while this one plays, so Next needs no buffering wait.
+    unawaited(_prefetchNextEpisode(initial.number));
     await _openPlayerWithStream(stream: stream, initial: initial);
     _torrentMode = false;
   }
@@ -744,15 +773,14 @@ class _DetailScreenState extends State<DetailScreen> {
     return _torrentWithDialog(
       result,
       episode,
-      (void Function(String) onStatus) =>
-          _services.torrents.startStreaming(
-            result,
-            onStatus: onStatus,
-            animeId: _anime.id,
-            anilistId: _anime.anilistId,
-            episodeNumber: _anime.isMovie ? null : episode.number,
-            seasonNumber: _anime.seasonNumber,
-          ),
+      (void Function(String) onStatus) => _services.torrents.startStreaming(
+        result,
+        onStatus: onStatus,
+        animeId: _anime.id,
+        anilistId: _anime.anilistId,
+        episodeNumber: _anime.isMovie ? null : episode.number,
+        seasonNumber: _anime.seasonNumber,
+      ),
     );
   }
 
@@ -853,6 +881,69 @@ class _DetailScreenState extends State<DetailScreen> {
     return session;
   }
 
+  ResolvedStream _torrentStreamFor(
+    TorrentResult result,
+    TorrentSession session,
+  ) {
+    return ResolvedStream(
+      url: _services.torrents.streamUrlFor(session),
+      label: 'Torrent ${result.qualityBadge} • ${result.title}',
+      source: 'Torrent',
+      torrentInfoHash: result.infoHash,
+      torrentMagnet: result.magnet,
+      torrentUrl: result.torrentUrl,
+      torrentTitle: result.title,
+      torrentSource: result.source,
+      torrentSeeders: result.seeders,
+      torrentSizeBytes: result.sizeBytes,
+    );
+  }
+
+  /// 2.4.5: while [currentEpisode] plays via torrent, resolve
+  /// the NEXT episode's top-seeded matching torrent (same strict
+  /// matching + ranking as auto-pick) and prefetch it in the
+  /// background. No prefetch for movies, the last episode, an
+  /// already-downloaded next episode, or when no torrent
+  /// matches. Silent on any failure.
+  Future<void> _prefetchNextEpisode(int currentEpisode) async {
+    if (_anime.isMovie) return;
+    final int nextNumber = currentEpisode + 1;
+    if (!_episodes.any((Episode e) => e.number == nextNumber)) return;
+    final int token = ++_prefetchToken;
+    try {
+      final TorrentSearchOutcome outcome = await _services.torrentSearch
+          .searchEpisode(
+            titles: _torrentTitles,
+            episode: nextNumber,
+            season: _anime.seasonNumber,
+          );
+      if (token != _prefetchToken || !mounted) return;
+      final List<TorrentResult> candidates =
+          TorrentSearchService.autoPickCandidates(
+            outcome.results,
+            titles: _torrentTitles,
+            isMovie: false,
+          );
+      if (candidates.isEmpty) return;
+      final TorrentResult top = candidates.first;
+      // Already downloaded to keep: Next plays the local file
+      // instantly anyway — nothing to prefetch.
+      if (await _services.torrents.localFileUrl(top.infoHash) != null) {
+        return;
+      }
+      if (token != _prefetchToken || !mounted) return;
+      await _services.torrents.startPrefetch(
+        top,
+        animeId: _anime.id,
+        anilistId: _anime.anilistId,
+        episodeNumber: nextNumber,
+        seasonNumber: _anime.seasonNumber,
+      );
+    } catch (_) {
+      // Prefetch is best-effort; Next falls back to auto-pick.
+    }
+  }
+
   /// In-player episode switch while in torrent mode (Next button,
   /// autoplay at episode end, episode picker): search torrents for
   /// the new episode and auto-play the TOP-SEEDED result (2.4.2 —
@@ -865,6 +956,27 @@ class _DetailScreenState extends State<DetailScreen> {
   /// episode instead of getting stuck. Manual selection from the
   /// Torrent tab list is unchanged.
   Future<ResolvedStream?> _resolveTorrentEpisode(Episode episode) async {
+    // 2.4.5: the next episode was prefetched while the previous
+    // one played — promote it directly (no search, head already
+    // downloaded, instant play). Fall through to the normal
+    // auto-pick flow when there is no usable prefetch.
+    if (!_anime.isMovie) {
+      try {
+        final TorrentSession? prefetched = await _services.torrents
+            .playPrefetched(
+              animeId: _anime.id,
+              anilistId: _anime.anilistId,
+              episodeNumber: episode.number,
+              seasonNumber: _anime.seasonNumber,
+            );
+        if (prefetched != null) {
+          unawaited(_prefetchNextEpisode(episode.number));
+          return _torrentStreamFor(prefetched.result, prefetched);
+        }
+      } on TorrentException {
+        // Prefetched swarm died — normal flow below.
+      }
+    }
     final TorrentSearchOutcome outcome;
     if (_anime.isMovie) {
       outcome = await _services.torrentSearch.searchMovie(
@@ -889,6 +1001,7 @@ class _DetailScreenState extends State<DetailScreen> {
         result.infoHash,
       );
       if (local != null) {
+        unawaited(_prefetchNextEpisode(episode.number));
         return ResolvedStream(
           url: local,
           label: 'Torrent • Downloaded',
@@ -910,18 +1023,8 @@ class _DetailScreenState extends State<DetailScreen> {
           episodeNumber: _anime.isMovie ? null : episode.number,
           seasonNumber: _anime.seasonNumber,
         );
-        return ResolvedStream(
-          url: _services.torrents.streamUrlFor(session),
-          label: 'Torrent ${result.qualityBadge} • ${result.title}',
-          source: 'Torrent',
-          torrentInfoHash: result.infoHash,
-          torrentMagnet: result.magnet,
-          torrentUrl: result.torrentUrl,
-          torrentTitle: result.title,
-          torrentSource: result.source,
-          torrentSeeders: result.seeders,
-          torrentSizeBytes: result.sizeBytes,
-        );
+        unawaited(_prefetchNextEpisode(episode.number));
+        return _torrentStreamFor(result, session);
       } on TorrentException {
         // Top candidate would not start (dead swarm despite the
         // tracker-reported seeders) — try the next one.

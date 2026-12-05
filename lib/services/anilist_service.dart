@@ -90,8 +90,9 @@ class SearchDiagnostic {
       final String why = error == null
           ? 'AniList empty'
           : 'AniList failed: $error';
-      final String dropped =
-          droppedCount > 0 ? ' · $droppedCount unmapped' : '';
+      final String dropped = droppedCount > 0
+          ? ' · $droppedCount unmapped'
+          : '';
       return 'ok · $mappedCount from Kitsu ($why)$dropped';
     }
     if (rawMediaCount == mappedCount) {
@@ -105,9 +106,92 @@ class SearchDiagnostic {
 }
 
 class AniListService {
-  AniListService({http.Client? client}) : _client = client ?? http.Client();
+  AniListService({http.Client? client, List<Duration>? seasonRetryDelays})
+    : _client = client ?? http.Client(),
+      _seasonRetryDelays =
+          seasonRetryDelays ??
+          const <Duration>[
+            Duration(seconds: 1),
+            Duration(seconds: 2),
+            Duration(seconds: 4),
+          ];
 
   final http.Client _client;
+
+  /// Backoff between season-hop retries (2.4.5). Injectable so
+  /// tests do not wait out real rate-limit backoff.
+  final List<Duration> _seasonRetryDelays;
+
+  /// Season-walk caches (2.4.5, MHA "Seasons failed to load"):
+  /// nodes fetched by a partial walk are kept, so a retry
+  /// resumes where the walk died instead of restarting (and
+  /// re-burning rate limit); finished chains are cached in
+  /// memory + SharedPreferences, so repeat opens are instant
+  /// and rate-limit-proof.
+  final Map<int, SeasonNode> _seasonNodeCache = <int, SeasonNode>{};
+  final Map<int, List<SeasonInfo>> _seasonChainCache =
+      <int, List<SeasonInfo>>{};
+
+  static const Duration _seasonChainTtl = Duration(days: 7);
+  static String _seasonChainKey(int id) => 'anibee.seasonChain.v1.$id';
+
+  Future<List<SeasonInfo>?> _cachedSeasonChain(int anilistId) async {
+    final List<SeasonInfo>? memory = _seasonChainCache[anilistId];
+    if (memory != null) return memory;
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final String? raw = prefs.getString(_seasonChainKey(anilistId));
+      if (raw == null) return null;
+      final Map<String, dynamic> decoded =
+          jsonDecode(raw) as Map<String, dynamic>;
+      final int at = (decoded['at'] as num?)?.toInt() ?? 0;
+      final int ageMs = DateTime.now().millisecondsSinceEpoch - at;
+      if (ageMs > _seasonChainTtl.inMilliseconds) return null;
+      final List<SeasonInfo> chain = <SeasonInfo>[
+        for (final dynamic e in decoded['chain'] as List<dynamic>? ?? [])
+          SeasonInfo(
+            id: ((e as Map<String, dynamic>)['id'] as num).toInt(),
+            title: e['title'] as String? ?? '',
+            format: e['format'] as String? ?? '',
+            episodes: (e['episodes'] as num?)?.toInt() ?? 0,
+            year: (e['year'] as num?)?.toInt(),
+          ),
+      ];
+      if (chain.length < 2) return null;
+      for (final SeasonInfo info in chain) {
+        _seasonChainCache[info.id] = chain;
+      }
+      return chain;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _saveSeasonChain(List<SeasonInfo> chain) async {
+    if (chain.length < 2) return;
+    for (final SeasonInfo info in chain) {
+      _seasonChainCache[info.id] = chain;
+    }
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final String raw = jsonEncode(<String, dynamic>{
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'chain': <Map<String, dynamic>>[
+          for (final SeasonInfo info in chain)
+            <String, dynamic>{
+              'id': info.id,
+              'title': info.title,
+              'format': info.format,
+              'episodes': info.episodes,
+              'year': info.year,
+            },
+        ],
+      });
+      for (final SeasonInfo info in chain) {
+        await prefs.setString(_seasonChainKey(info.id), raw);
+      }
+    } catch (_) {}
+  }
 
   static const String graphqlUrl = 'https://graphql.anilist.co';
   static const String _ua =
@@ -149,13 +233,13 @@ class AniListService {
   }) async {
     final ({List<Anime> results, bool lookupFailed}) r =
         await searchAnimeDetailed(
-      query,
-      page: page,
-      genre: genre,
-      year: year,
-      status: status,
-      format: format,
-    );
+          query,
+          page: page,
+          genre: genre,
+          year: year,
+          status: status,
+          format: format,
+        );
     return r.results;
   }
 
@@ -197,7 +281,7 @@ class AniListService {
     // failure (0.2.13: a single dropped request must not wipe the
     // whole search; attempts: 2 tells the phone a retry happened).
     ({List<Anime> results, bool failed, String? error, int raw, int mapped})
-        primary = await _searchOnce(
+    primary = await _searchOnce(
       query,
       page: page,
       genre: genre,
@@ -292,8 +376,14 @@ class AniListService {
         return n.contains(base) || base.contains(n);
       });
       if (!hasBase) {
-        final ({List<Anime> results, bool failed, String? error, int raw, int mapped})
-            extra = await _searchOnce(
+        final ({
+          List<Anime> results,
+          bool failed,
+          String? error,
+          int raw,
+          int mapped,
+        })
+        extra = await _searchOnce(
           stripped,
           page: page,
           genre: genre,
@@ -302,8 +392,7 @@ class AniListService {
           format: format,
         );
         if (!extra.failed) {
-          final Set<int?> seen =
-              results.map((Anime a) => a.anilistId).toSet();
+          final Set<int?> seen = results.map((Anime a) => a.anilistId).toSet();
           for (final Anime a in extra.results) {
             if (seen.add(a.anilistId)) results.add(a);
           }
@@ -384,8 +473,10 @@ class AniListService {
   /// Kitsu) and only [searchAnimeDetailed] knows which one won, so
   /// it writes the single final diagnostic. This method just
   /// reports its own outcome (error / raw / mapped counts).
-  Future<({List<Anime> results, bool failed, String? error, int raw, int mapped})>
-      _searchOnce(
+  Future<
+    ({List<Anime> results, bool failed, String? error, int raw, int mapped})
+  >
+  _searchOnce(
     String query, {
     int page = 1,
     String? genre,
@@ -411,22 +502,24 @@ class AniListService {
   /// simplified retry when the full filtered query returns 0: if
   /// some filter combination makes AniList return empty, this is
   /// the query that proves it.
-  Future<({List<Anime> results, bool failed, String? error, int raw, int mapped})>
-      _searchOnceMinimal(String query, {int page = 1}) async {
-    return _executeSearch(
-      _searchQueryMinimal,
-      <String, Object?>{'p': page, 'n': 20, 'q': query.trim()},
-    );
+  Future<
+    ({List<Anime> results, bool failed, String? error, int raw, int mapped})
+  >
+  _searchOnceMinimal(String query, {int page = 1}) async {
+    return _executeSearch(_searchQueryMinimal, <String, Object?>{
+      'p': page,
+      'n': 20,
+      'q': query.trim(),
+    });
   }
 
   /// Run one AniList search page and map it. Shared by [_searchOnce]
   /// and [_searchOnceMinimal] so the two queries cannot drift apart
   /// in failure handling.
-  Future<({List<Anime> results, bool failed, String? error, int raw, int mapped})>
-      _executeSearch(
-    String queryString,
-    Map<String, Object?> variables,
-  ) async {
+  Future<
+    ({List<Anime> results, bool failed, String? error, int raw, int mapped})
+  >
+  _executeSearch(String queryString, Map<String, Object?> variables) async {
     late final Map<String, dynamic>? data;
     try {
       data = await _post(queryString, variables);
@@ -440,8 +533,7 @@ class AniListService {
       );
     }
     final List<dynamic>? media =
-        (data?['Page'] as Map<String, dynamic>?)?['media']
-            as List<dynamic>?;
+        (data?['Page'] as Map<String, dynamic>?)?['media'] as List<dynamic>?;
     if (data == null || media == null) {
       // A 200 with no data / no Page is a broken lookup, not a
       // genuine no-match — report it as a failure so the screen
@@ -499,20 +591,14 @@ class AniListService {
       '',
     );
     // "Season 2" / "Season2".
-    q = q.replaceAll(
-      RegExp(r'\s*Season\s*\d{1,2}$', caseSensitive: false),
-      '',
-    );
+    q = q.replaceAll(RegExp(r'\s*Season\s*\d{1,2}$', caseSensitive: false), '');
     // "S2" / "S02" (word-boundary so "Class S2" keeps its meaning…
     // it doesn't: "S2" alone at the end is always a season marker
     // in a search box; "Naruto S2" means season 2 of Naruto).
     q = q.replaceAll(RegExp(r'\s+S\d{1,2}$', caseSensitive: false), '');
     // "Part 2" / "Part2" — e.g. "Attack on Titan Final Season Part 2"
     // is filed under the base title + part, not under "Part 2".
-    q = q.replaceAll(
-      RegExp(r'\s*Part\s*\d{1,2}$', caseSensitive: false),
-      '',
-    );
+    q = q.replaceAll(RegExp(r'\s*Part\s*\d{1,2}$', caseSensitive: false), '');
     return q.trim();
   }
 
@@ -576,9 +662,7 @@ class AniListService {
     return media
         .map((dynamic e) => animeFromMedia(e as Map<String, dynamic>))
         .whereType<Anime>()
-        .map(
-          (Anime a) => a.episodeCount <= 0 ? a.copyWith(episodeCount: 1) : a,
-        )
+        .map((Anime a) => a.episodeCount <= 0 ? a.copyWith(episodeCount: 1) : a)
         .toList();
   }
 
@@ -604,9 +688,7 @@ class AniListService {
     return media
         .map((dynamic e) => animeFromMedia(e as Map<String, dynamic>))
         .whereType<Anime>()
-        .map(
-          (Anime a) => a.episodeCount <= 0 ? a.copyWith(episodeCount: 1) : a,
-        )
+        .map((Anime a) => a.episodeCount <= 0 ? a.copyWith(episodeCount: 1) : a)
         .toList();
   }
 
@@ -629,8 +711,8 @@ class AniListService {
     });
     final List<dynamic> eps =
         (data?['Media'] as Map<String, dynamic>?)?['streamingEpisodes']
-                as List<dynamic>? ??
-            <dynamic>[];
+            as List<dynamic>? ??
+        <dynamic>[];
     return matchEpisodeThumbnails(
       eps.map((dynamic e) => e as Map<String, dynamic>).toList(),
       episodeCount: episodeCount,
@@ -751,9 +833,23 @@ class AniListService {
   /// with no selector whenever AniList 429'd mid-walk, and reopening
   /// the same title later (rate limit cleared) showed the pills —
   /// "kavi dikhrha kavi nahi".
-  Future<List<SeasonInfo>?> fetchSeasons(int anilistId) async {
+  Future<List<SeasonInfo>?> fetchSeasons(
+    int anilistId, {
+    void Function(List<SeasonInfo> partial)? onPartial,
+  }) async {
+    final List<SeasonInfo>? cached = await _cachedSeasonChain(anilistId);
+    if (cached != null) return cached;
     try {
-      final Map<int, SeasonNode> byId = <int, SeasonNode>{};
+      // Resume from nodes a previous partial walk already fetched.
+      final Map<int, SeasonNode> byId = Map<int, SeasonNode>.of(
+        _seasonNodeCache,
+      );
+      void reportPartial() {
+        if (onPartial == null) return;
+        final List<SeasonInfo> partial = buildSeasonChain(anilistId, byId);
+        if (partial.length > 1) onPartial(partial);
+      }
+
       bool failed = false;
       // Walk PREQUELs back to the first season, then SEQUELs forward.
       int? current = anilistId;
@@ -765,6 +861,7 @@ class AniListService {
           break;
         }
         byId[current] = node;
+        reportPartial();
         current = node.prequelId;
         hops++;
       }
@@ -784,6 +881,7 @@ class AniListService {
             break;
           }
           byId[current] = fetched;
+          reportPartial();
         }
         ordered.add(current);
         current = byId[current]!.sequelId;
@@ -794,7 +892,9 @@ class AniListService {
       // failed walk reports null and the caller retries / offers
       // a manual retry instead of showing a partial chain.
       if (failed) return null;
-      return buildSeasonChain(anilistId, byId);
+      final List<SeasonInfo> chain = buildSeasonChain(anilistId, byId);
+      await _saveSeasonChain(chain);
+      return chain;
     } catch (_) {
       return null;
     }
@@ -808,10 +908,22 @@ class AniListService {
   /// empty — AniList 429s and Cloudflare hiccups are transient,
   /// and a single dropped hop used to truncate the whole walk.
   Future<SeasonNode?> _seasonRelations(int anilistId) async {
-    final SeasonNode? first = await _seasonRelationsOnce(anilistId);
-    if (first != null) return first;
-    await Future<void>.delayed(const Duration(seconds: 1));
-    return _seasonRelationsOnce(anilistId);
+    final SeasonNode? cached = _seasonNodeCache[anilistId];
+    if (cached != null) return cached;
+    // 2.4.5: 4 attempts with backoff — one 1s retry was not
+    // enough when AniList rate-limited a long chain (MHA has
+    // 7+ seasons; every hop is a request).
+    for (int attempt = 0; attempt <= _seasonRetryDelays.length; attempt++) {
+      final SeasonNode? node = await _seasonRelationsOnce(anilistId);
+      if (node != null) {
+        _seasonNodeCache[anilistId] = node;
+        return node;
+      }
+      if (attempt < _seasonRetryDelays.length) {
+        await Future<void>.delayed(_seasonRetryDelays[attempt]);
+      }
+    }
+    return null;
   }
 
   /// One attempt of [_seasonRelations] (no retry). Null on any
@@ -924,9 +1036,7 @@ class AniListService {
   /// when the GraphQL call threw; `id` is null in both failure
   /// cases. Uses [_post] (throwing) instead of [searchAnime]'s
   /// swallowing [_postSafe], so a dead network is visible.
-  Future<({int? id, bool lookupFailed})> resolveIdDetailed(
-    String title,
-  ) async {
+  Future<({int? id, bool lookupFailed})> resolveIdDetailed(String title) async {
     late final Map<String, dynamic>? data;
     try {
       data = await _post(_searchQuery, searchVariables(title));
@@ -1064,7 +1174,8 @@ class AniListService {
     final Map<int, ({String status, int atMillis})> intents =
         await _loadPendingIntents();
     final ({String status, int atMillis})? existing = intents[mediaId];
-    final int cutoff = DateTime.now().millisecondsSinceEpoch -
+    final int cutoff =
+        DateTime.now().millisecondsSinceEpoch -
         _pendingIntentTtl.inMilliseconds;
     if (existing?.status == status && existing!.atMillis > cutoff) {
       return;
@@ -1200,13 +1311,11 @@ class AniListService {
         if (anime == null) continue;
         final String status = entry['status'] as String? ?? '';
         if (status.isEmpty) continue;
-        out.add(
-          (
-            anime: anime,
-            status: status,
-            progress: (entry['progress'] as num?)?.toInt() ?? 0,
-          ),
-        );
+        out.add((
+          anime: anime,
+          status: status,
+          progress: (entry['progress'] as num?)?.toInt() ?? 0,
+        ));
       }
     }
     return out;
@@ -1224,16 +1333,11 @@ class AniListService {
           r'status progress media{id idMal title{romaji english native}'
           r'coverImage{large extraLarge}format episodes seasonYear'
           r'averageScore genres description status}}}}';
-      final Map<String, dynamic>? data = await _post(
-        q,
-        <String, Object?>{'u': me.id},
-        token: token,
-      );
+      final Map<String, dynamic>? data = await _post(q, <String, Object?>{
+        'u': me.id,
+      }, token: token);
       if (data == null) return <AnilistListEntry>[];
-      return await _applyPendingIntents(
-        token,
-        parseUserListEntries(data),
-      );
+      return await _applyPendingIntents(token, parseUserListEntries(data));
     } catch (_) {
       return <AnilistListEntry>[];
     }
@@ -1554,11 +1658,8 @@ int? seasonNumberInTitle(String text) {
     r'(?:season\s+(\d+)|(\d+)(?:st|nd|rd|th)\s+season|part\s+(\d+)|cour\s+(\d+)|(\d+)\s*$)',
   ).firstMatch(t);
   if (m == null) return null;
-  final String? num = m.group(1) ??
-      m.group(2) ??
-      m.group(3) ??
-      m.group(4) ??
-      m.group(5);
+  final String? num =
+      m.group(1) ?? m.group(2) ?? m.group(3) ?? m.group(4) ?? m.group(5);
   return int.tryParse(num ?? '');
 }
 

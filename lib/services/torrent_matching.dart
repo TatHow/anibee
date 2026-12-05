@@ -37,8 +37,11 @@ int qualityRank(TorrentQuality quality) => switch (quality) {
 /// match wins: 2160p / 4K / UHD -> 2160p, then 1080p, 720p, 480p.
 TorrentQuality parseQuality(String title) {
   final String t = title.toLowerCase();
-  if (t.contains('2160p') || t.contains(' 4k') || t.contains('[4k') ||
-      t.contains('(4k') || t.contains('uhd')) {
+  if (t.contains('2160p') ||
+      t.contains(' 4k') ||
+      t.contains('[4k') ||
+      t.contains('(4k') ||
+      t.contains('uhd')) {
     return TorrentQuality.q2160;
   }
   if (t.contains('1080p')) return TorrentQuality.q1080;
@@ -98,24 +101,18 @@ EpisodeMatch matchEpisode(String rawTitle, int episode, {int? season}) {
   final String t = normalizeTitle(rawTitle);
   final bool batchTag = RegExp(r'\bbatch\b').hasMatch(t);
 
-  EpisodeMatch range(int lo, int hi) => EpisodeMatch(
-    matched: episode >= lo && episode <= hi,
-    isBatch: true,
-  );
+  EpisodeMatch range(int lo, int hi) =>
+      EpisodeMatch(matched: episode >= lo && episode <= hi, isBatch: true);
 
   // 1a. SxxEyy-Ezz / SxxEyy~Ezz range.
-  final RegExpMatch? seRange = RegExp(
-    r's(\d+)e(\d+)\s*[-~]\s*e(\d+)',
-  ).firstMatch(t);
+  final RegExpMatch? seRange = RegExp(r's(\d+)e(\d+)\s*[-~]\s*e(\d+)')
+      .firstMatch(t);
   if (seRange != null) {
     final int s = int.parse(seRange.group(1)!);
     if (season != null && s != season) {
       return const EpisodeMatch(matched: false, isBatch: true);
     }
-    return range(
-      int.parse(seRange.group(2)!),
-      int.parse(seRange.group(3)!),
-    );
+    return range(int.parse(seRange.group(2)!), int.parse(seRange.group(3)!));
   }
 
   // 1b. "- 01 ~ 13" / "- 01-13" / "EP01-12" ranges. Every
@@ -154,9 +151,8 @@ EpisodeMatch matchEpisode(String rawTitle, int episode, {int? season}) {
   if (paren != null) {
     final String inner = paren.group(1)!;
     // Range "(48-59)".
-    final RegExpMatch? parenRange = RegExp(
-      r'(\d{1,4})\s*-\s*(\d{1,4})',
-    ).firstMatch(inner);
+    final RegExpMatch? parenRange = RegExp(r'(\d{1,4})\s*-\s*(\d{1,4})')
+        .firstMatch(inner);
     if (parenRange != null) {
       final int lo = int.parse(parenRange.group(1)!);
       final int hi = int.parse(parenRange.group(2)!);
@@ -188,9 +184,8 @@ EpisodeMatch matchEpisode(String rawTitle, int episode, {int? season}) {
   }
 
   // 3b. "- NN" / "- NN [" / "- NNv2" — the classic form.
-  final RegExpMatch? dash = RegExp(
-    r'-\s*(\d{1,4})(?:v\d+)?(?=$|[\s\]\)])',
-  ).firstMatch(t);
+  final RegExpMatch? dash = RegExp(r'-\s*(\d{1,4})(?:v\d+)?(?=$|[\s\]\)])')
+      .firstMatch(t);
   if (dash != null) {
     return EpisodeMatch(
       matched: int.parse(dash.group(1)!) == episode,
@@ -241,9 +236,8 @@ List<int>? _episodeList(String normalizedTitle) {
 bool hasEpisodePattern(String normalizedTitle) {
   final String t = normalizedTitle;
   if (RegExp(r's\d+e\d+').hasMatch(t)) return true;
-  if (RegExp(
-    r'(?:^|[\s\-(])e(?:p|pisode)?\s?\d{1,4}(?=$|[\s\]\)\-.])',
-  ).hasMatch(t)) {
+  if (RegExp(r'(?:^|[\s\-(])e(?:p|pisode)?\s?\d{1,4}(?=$|[\s\]\)\-.])')
+      .hasMatch(t)) {
     return true;
   }
   if (RegExp(r'\(\d{1,4}\s*-\s*\d{1,4}\)').hasMatch(t)) return true;
@@ -482,19 +476,125 @@ bool seasonMarkerAllows(
   return markers.isEmpty || markers.contains(season);
 }
 
-/// Match a release title against a movie. The title must strictly
-/// match one of the [titleVariants] (English and Romaji — e.g.
-/// `Kimi no Na wa` and `Your Name`) via [matchesAnimeTitle], and
-/// must NOT contain an episode pattern. [year] is a soft signal
-/// only: releases carry it inconsistently, so it never filters.
-/// Size is never a filter for movies.
-bool matchesMovie(
-  String rawTitle,
-  List<String> titleVariants, {
-  int? year,
-}) {
-  if (!matchesAnimeTitle(rawTitle, titleVariants)) return false;
-  if (hasEpisodePattern(normalizeTitle(rawTitle))) return false;
+/// True when [needle] tokens appear in [haystack] in order
+/// within a tight window (allows "the movie" inserted between
+/// franchise and subtitle: "Boku no Hero Academia the Movie:
+/// Futari no Hero" for variant [boku no hero academia futari
+/// no hero]).
+bool _subsequenceInWindow(List<String> haystack, List<String> needle) {
+  if (needle.isEmpty) return false;
+  for (int start = 0; start < haystack.length; start++) {
+    if (haystack[start] != needle.first) continue;
+    int matched = 1;
+    int i = start + 1;
+    while (matched < needle.length && i < haystack.length) {
+      if (haystack[i] == needle[matched]) matched++;
+      i++;
+    }
+    if (matched == needle.length && i - start <= needle.length + 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Match a release title against a movie (2.4.5 strict).
+///
+/// The FULL movie title including its subtitle must match:
+/// "My Hero Academia: Two Heroes" requires [my hero academia
+/// two heroes] — the pre-colon franchise candidate that
+/// [matchesAnimeTitle] allows for series made the Two Heroes
+/// page list Season 8/S02/S06 packs, Movie 04 You're Next,
+/// Vigilantes and Memories (user screenshot 2026-12-06), zero
+/// actual Two Heroes torrents. Variants that are a strict
+/// prefix of another variant (franchise-only synonyms) are
+/// dropped for the same reason. TV season packs, specials and
+/// episode releases never match a movie. [year] stays a soft
+/// signal only.
+bool matchesMovie(String rawTitle, List<String> titleVariants, {int? year}) {
+  final String normalized = normalizeTitle(rawTitle);
+  if (hasEpisodePattern(normalized)) return false;
+  // TV season packs / specials are never the movie.
+  if (RegExp(r'\bseasons?\s+\d').hasMatch(normalized)) return false;
+  if (RegExp(r'\b\d+(st|nd|rd|th)\s+season\b').hasMatch(normalized)) {
+    return false;
+  }
+  final List<String> releaseTokens = titleTokens(rawTitle);
+  if (releaseTokens.any((String t) => RegExp(r'^s\d{1,2}$').hasMatch(t))) {
+    return false;
+  }
+  const Set<String> specialMarkers = <String>{
+    'special',
+    'speacial',
+    'ova',
+    'ona',
+    'vigilantes',
+    'illegals',
+  };
+  final Set<String> variantTokens = <String>{
+    for (final String v in titleVariants) ...titleTokens(v),
+  };
+  for (final String marker in specialMarkers) {
+    if (releaseTokens.contains(marker) && !variantTokens.contains(marker)) {
+      return false;
+    }
+  }
+  // Full-title candidates only (no pre-colon franchise cut),
+  // dropping franchise-only prefix variants.
+  final List<List<String>> candidates = <List<String>>[];
+  for (final String variant in titleVariants) {
+    final List<String> t = _stripSeasonSuffix(titleTokens(variant));
+    if (t.length < 2 &&
+        !(t.length == 1 &&
+            t.single.length >= 3 &&
+            RegExp(r'[a-z]').hasMatch(t.single))) {
+      continue;
+    }
+    if (!candidates.any((List<String> c) => c.join(' ') == t.join(' '))) {
+      candidates.add(t);
+    }
+  }
+  final List<List<String>> full = candidates
+      .where(
+        (List<String> c) => !candidates.any(
+          (List<String> other) =>
+              other.length > c.length &&
+              other.sublist(0, c.length).join(' ') == c.join(' '),
+        ),
+      )
+      .toList();
+  for (final List<String> candidate in full) {
+    if (_containsTokenRun(releaseTokens, candidate)) return true;
+    if (_joinedRunMatch(releaseTokens, candidate)) return true;
+    if (_subsequenceInWindow(releaseTokens, candidate)) return true;
+  }
+  return false;
+}
+
+/// True when a release may answer a TV EPISODE search: movies,
+/// specials and spin-off markers must not appear in an
+/// episode's list (2.4.5 — MHA torrent list showed Movie 04,
+/// Vigilantes/Illegals and the Memories special). A marker the
+/// title variants themselves carry is allowed.
+bool episodeReleaseAllows(String rawTitle, List<String> titleVariants) {
+  final List<String> releaseTokens = titleTokens(rawTitle);
+  final Set<String> variantTokens = <String>{
+    for (final String v in titleVariants) ...titleTokens(v),
+  };
+  const Set<String> markers = <String>{
+    'movie',
+    'special',
+    'speacial',
+    'ova',
+    'ona',
+    'vigilantes',
+    'illegals',
+  };
+  for (final String marker in markers) {
+    if (releaseTokens.contains(marker) && !variantTokens.contains(marker)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -579,8 +679,7 @@ int parseSizeBytes(String raw) {
     caseSensitive: false,
   ).firstMatch(s);
   if (m == null) return 0;
-  final double value =
-      double.tryParse(m.group(1)!.replaceAll(',', '')) ?? 0;
+  final double value = double.tryParse(m.group(1)!.replaceAll(',', '')) ?? 0;
   final String unit = m.group(2)!.toLowerCase();
   final int mult = switch (unit) {
     'b' => 1,
@@ -626,7 +725,5 @@ String infoHashToHex(String hash) {
       bytes.add((buffer >> bitsLeft) & 0xFF);
     }
   }
-  return bytes
-      .map((int b) => b.toRadixString(16).padLeft(2, '0'))
-      .join();
+  return bytes.map((int b) => b.toRadixString(16).padLeft(2, '0')).join();
 }

@@ -205,6 +205,7 @@ class TorrentSearchService {
           .where(
             (TorrentResult r) =>
                 matchesAnimeTitle(r.title, titles) &&
+                episodeReleaseAllows(r.title, titles) &&
                 seasonMarkerAllows(r.title, season, titleVariants: titles) &&
                 matchEpisode(r.title, episode, season: season).matched,
           )
@@ -369,13 +370,16 @@ class TorrentSearchService {
   }) async {
     final List<String> errors = <String>[];
     bool allDown = true;
-    // Full titles first, then colon/season-stripped bases —
-    // merged in one round each (same coverage reason as
-    // searchEpisode; strict filter unchanged).
-    final List<String> queryTitles = <String>[
-      ...titles.map((String t) => t.replaceAll('"', '').trim()),
-      ...baseTitlesForQuery(titles),
-    ].where((String t) => t.isNotEmpty).toSet().take(5).toList();
+    // FULL movie titles only (2.4.5): base/franchise queries
+    // ("My Hero Academia") flooded the Two Heroes page with
+    // season packs and other movies. The subtitle is part of
+    // the movie's identity and part of every query.
+    final List<String> queryTitles = titles
+        .map((String t) => t.replaceAll('"', '').trim())
+        .where((String t) => t.isNotEmpty)
+        .toSet()
+        .take(5)
+        .toList();
     for (final bool quoted in <bool>[true, false]) {
       final TorrentSearchOutcome outcome = await _searchQueries(<String>[
         for (final String t in queryTitles) quoted ? '"$t"' : t,
@@ -795,7 +799,13 @@ class TorrentSearchService {
         .where((TorrentResult r) => includeDead || r.seeders > 0)
         .toList();
     kept.sort((TorrentResult a, TorrentResult b) {
-      int c = (a.isBatch ? 1 : 0).compareTo(b.isBatch ? 1 : 0);
+      // 2.4.5 size sanity: giant packs (74 GiB / 165 GiB season
+      // remuxes) sink below everything sane, however seeded.
+      int c = (a.sizeBytes > giantPackBytes ? 1 : 0).compareTo(
+        b.sizeBytes > giantPackBytes ? 1 : 0,
+      );
+      if (c != 0) return c;
+      c = (a.isBatch ? 1 : 0).compareTo(b.isBatch ? 1 : 0);
       if (c != 0) return c;
       if (isMovie) {
         c = b.seeders.compareTo(a.seeders);
@@ -852,17 +862,36 @@ class TorrentSearchService {
   /// the player shows "No torrent found" instead. Episodes:
   /// single-episode candidates before batches (correctness beats
   /// seeders). Movies ([isMovie]): highest seeders first.
+  /// Above this a torrent is a giant pack, never an auto-pick
+  /// (2.4.5: 74.4 GiB / 165 GiB MHA season remuxes topped the
+  /// list by seeders). Manual list still shows them, ranked last.
+  static const int giantPackBytes = 20 * 1024 * 1024 * 1024;
+
+  /// Auto-pick size caps: an episode is never 8+ GiB, a movie
+  /// never 20+ GiB in any sane release.
+  static const int autoPickEpisodeMaxBytes = 8 * 1024 * 1024 * 1024;
+  static const int autoPickMovieMaxBytes = giantPackBytes;
+
   static List<TorrentResult> autoPickCandidates(
     List<TorrentResult> results, {
     int max = 3,
     List<String>? titles,
     bool isMovie = false,
   }) {
-    final List<TorrentResult> pool = titles == null
-        ? results
-        : results
-              .where((TorrentResult r) => matchesAnimeTitle(r.title, titles))
-              .toList();
+    final int sizeCap = isMovie
+        ? autoPickMovieMaxBytes
+        : autoPickEpisodeMaxBytes;
+    final List<TorrentResult> pool = results.where((TorrentResult r) {
+      if (r.sizeBytes > sizeCap) return false; // never auto-pick giant packs
+      if (titles == null) return true;
+      // Movies: full-title match incl. subtitle (Two Heroes must
+      // not auto-pick Movie 04 / season packs). Episodes: strict
+      // title + no movie/special/spin-off markers.
+      return isMovie
+          ? matchesMovie(r.title, titles)
+          : matchesAnimeTitle(r.title, titles) &&
+                episodeReleaseAllows(r.title, titles);
+    }).toList();
     return sortResults(pool, false, isMovie: isMovie).take(max).toList();
   }
 

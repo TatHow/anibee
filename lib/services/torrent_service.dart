@@ -318,6 +318,21 @@ class TorrentService {
   Future<int>? _engineStarting;
   Timer? _pollTimer;
 
+  /// Next-episode prefetch session (2.4.5): while an episode
+  /// plays, the NEXT episode's top-seeded matching torrent
+  /// downloads in the background (head first) so Next/autoplay
+  /// starts instantly with no buffering wait. Streamed cache
+  /// like any stream: deleted on drop/app close, counts toward
+  /// the cap, explicit Downloads never touched.
+  final ValueNotifier<TorrentSession?> prefetchSession =
+      ValueNotifier<TorrentSession?>(null);
+  Timer? _prefetchTimer;
+
+  /// Bumped whenever the prefetch is dropped/promoted: a
+  /// prefetch still waiting for spare bandwidth or metadata
+  /// must abort instead of resurrecting a stale episode.
+  int _prefetchGeneration = 0;
+
   /// Store attached at launch (main.dart) so session-end cleanup
   /// can tell streamed temps from explicit Downloads without
   /// every caller threading the store through.
@@ -547,8 +562,52 @@ class TorrentService {
       }
       return current;
     }
+    // 2.4.5: this torrent is already prefetched for the next
+    // episode — promote it instead of re-adding (head is
+    // already downloaded, playback starts instantly).
+    final TorrentSession? prefetched = prefetchSession.value;
+    if (prefetched != null &&
+        prefetched.result.infoHash.toLowerCase() ==
+            result.infoHash.toLowerCase()) {
+      return _promotePrefetch(prefetched);
+    }
+    // Any other torrent taking over makes the prefetch stale.
+    if (prefetched != null) await dropPrefetch();
     if (current != null) await stopSession();
     final int generation = _sessionGeneration;
+    final TorrentSession session = await _addTorrent(
+      result,
+      onStatus: onStatus,
+      animeId: animeId,
+      anilistId: anilistId,
+      episodeNumber: episodeNumber,
+      seasonNumber: seasonNumber,
+      isStale: () => generation != _sessionGeneration,
+    );
+    activeSession.value = session;
+    await _persistSession(session);
+    _startPolling(session);
+    // Backstop: streamed cache left by any earlier path must
+    // never grow unbounded (2.4.3, 48 GB incident).
+    final SettingsStore? store = _store;
+    if (store != null) unawaited(enforceStreamCacheCap(store));
+    return session;
+  }
+
+  /// Add [result] to the engine and build its session (metadata
+  /// wait + video-file selection), WITHOUT making it the active
+  /// session — shared by [_beginSession] and next-episode
+  /// prefetch (2.4.5). [isStale] aborts (and removes the
+  /// torrent) when the caller was superseded mid-add.
+  Future<TorrentSession> _addTorrent(
+    TorrentResult result, {
+    void Function(String)? onStatus,
+    String? animeId,
+    int? anilistId,
+    int? episodeNumber,
+    int? seasonNumber,
+    required bool Function() isStale,
+  }) async {
     final Directory dir = await _dirFor(result.infoHash);
     onStatus?.call('Connecting to peers…');
     final int port = await _ensureEngine();
@@ -577,20 +636,21 @@ class TorrentService {
     // Poll status during the add so the dialog shows live
     // found/connected while metadata is still coming in.
     final DateTime addStartedAt = DateTime.now();
-    final Timer dialogTimer = Timer.periodic(
-      const Duration(milliseconds: 700),
-      (_) async {
-        final Map<String, dynamic>? st = await _engineStatus(result.infoHash);
-        if (st == null || generation != _sessionGeneration) return;
-        final int found = (st['peersFound'] as num?)?.toInt() ?? 0;
-        final int connected = (st['peersConnected'] as num?)?.toInt() ?? 0;
-        final int secs = DateTime.now().difference(addStartedAt).inSeconds;
-        onStatus?.call(
-          'Connecting to peers… found $found · connected $connected'
-          ' · ${secs}s',
-        );
-      },
-    );
+    final Timer? dialogTimer = onStatus == null
+        ? null
+        : Timer.periodic(const Duration(milliseconds: 700), (_) async {
+            final Map<String, dynamic>? st = await _engineStatus(
+              result.infoHash,
+            );
+            if (st == null || isStale()) return;
+            final int found = (st['peersFound'] as num?)?.toInt() ?? 0;
+            final int connected = (st['peersConnected'] as num?)?.toInt() ?? 0;
+            final int secs = DateTime.now().difference(addStartedAt).inSeconds;
+            onStatus.call(
+              'Connecting to peers… found $found · connected $connected'
+              ' · ${secs}s',
+            );
+          });
     Map<String, dynamic> added;
     try {
       added = await _enginePost('/torrents', <String, dynamic>{
@@ -603,11 +663,11 @@ class TorrentService {
         'season': seasonNumber ?? 0,
       }, timeout: _addTimeout);
     } finally {
-      dialogTimer.cancel();
+      dialogTimer?.cancel();
     }
     final String infoHash = (added['infoHash'] as String?) ?? result.infoHash;
-    if (generation != _sessionGeneration) {
-      // Cancelled mid-start: remove from the engine and bail.
+    if (isStale()) {
+      // Superseded mid-start: remove from the engine and bail.
       await _enginePostQuiet('/torrents/$infoHash/remove', <String, dynamic>{
         'deleteFiles': false,
       });
@@ -649,13 +709,6 @@ class TorrentService {
         complete: false,
       );
     }
-    activeSession.value = session;
-    await _persistSession(session);
-    _startPolling(session);
-    // Backstop: streamed cache left by any earlier path must
-    // never grow unbounded (2.4.3, 48 GB incident).
-    final SettingsStore? store = _store;
-    if (store != null) unawaited(enforceStreamCacheCap(store));
     return session;
   }
 
@@ -683,6 +736,196 @@ class TorrentService {
     session.downloadOnly = false;
     if (!session.isComplete) {
       await _waitForHead(session, onStatus: onStatus);
+    }
+    return session;
+  }
+
+  // ------------------------------------- next-episode prefetch (2.4.5)
+
+  /// True when the prefetched torrent is for this anime/episode
+  /// (season only blocks when both sides know it, like
+  /// [TorrentSession.belongsTo]).
+  bool prefetchMatches({
+    String? animeId,
+    int? anilistId,
+    required int episodeNumber,
+    int? seasonNumber,
+  }) {
+    final TorrentSession? s = prefetchSession.value;
+    if (s == null || s.episodeNumber != episodeNumber) return false;
+    if (anilistId != null && s.anilistId != null) {
+      if (anilistId != s.anilistId) return false;
+    } else if (animeId != null && s.animeId != null) {
+      if (animeId != s.animeId) return false;
+    } else {
+      return false;
+    }
+    if (seasonNumber != null && s.seasonNumber != null) {
+      if (seasonNumber != s.seasonNumber) return false;
+    }
+    return true;
+  }
+
+  /// Prefetch [result] (the next episode's top-seeded matching
+  /// torrent, resolved by the caller with the same strict
+  /// matching as auto-pick) in the background while the current
+  /// episode plays. Waits until the playing episode is well
+  /// buffered so prefetch never starves playback, then downloads
+  /// head-first and keeps going while bandwidth allows. Silent
+  /// on failure — Next simply falls back to the normal flow.
+  /// Returns the prefetch session, or null when dropped/failed.
+  Future<TorrentSession?> startPrefetch(
+    TorrentResult result, {
+    String? animeId,
+    int? anilistId,
+    required int episodeNumber,
+    int? seasonNumber,
+  }) async {
+    final String hash = result.infoHash.toLowerCase();
+    if (activeSession.value?.result.infoHash.toLowerCase() == hash) {
+      return null; // already playing this torrent
+    }
+    final TorrentSession? existing = prefetchSession.value;
+    if (existing != null && existing.result.infoHash.toLowerCase() == hash) {
+      return existing;
+    }
+    await dropPrefetch();
+    final int generation = ++_prefetchGeneration;
+    bool stale() => generation != _prefetchGeneration;
+    // Current playback keeps priority: only start once it is
+    // complete or comfortably ahead (16 MiB downloaded / 8 MiB
+    // contiguous head / 10% in). At MB/s speeds that is seconds.
+    while (!stale()) {
+      final TorrentSession? active = activeSession.value;
+      if (active == null || active.isComplete) break;
+      final TorrentProgress p = active.progress.value;
+      if (p.downloadedBytes >= 16 * 1024 * 1024 ||
+          active.headBytes >= 8 * 1024 * 1024 ||
+          p.fraction >= 0.1) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    if (stale()) return null;
+    final TorrentSession session;
+    try {
+      session = await _addTorrent(
+        result,
+        animeId: animeId,
+        anilistId: anilistId,
+        episodeNumber: episodeNumber,
+        seasonNumber: seasonNumber,
+        isStale: stale,
+      );
+    } catch (e) {
+      debugPrint('Torrent prefetch failed (ignored): $e');
+      return null;
+    }
+    if (stale()) {
+      await _removeSessionFiles(session);
+      return null;
+    }
+    prefetchSession.value = session;
+    await _persistSession(session);
+    _startPrefetchPolling(session);
+    final SettingsStore? store = _store;
+    if (store != null) unawaited(enforceStreamCacheCap(store));
+    return session;
+  }
+
+  void _startPrefetchPolling(TorrentSession session) {
+    _prefetchTimer?.cancel();
+    _prefetchTimer = Timer.periodic(const Duration(milliseconds: 500), (
+      _,
+    ) async {
+      if (!identical(prefetchSession.value, session)) return;
+      final TorrentProgress? prev = await _refreshProgress(session);
+      if (prev == null) return;
+      if (session.isComplete && !prev.complete) {
+        _prefetchTimer?.cancel();
+        _prefetchTimer = null;
+        unawaited(_persistSession(session));
+      }
+    });
+  }
+
+  /// Remove [session] from the engine; delete its files unless
+  /// it is an explicit Download (kept, resumable).
+  Future<void> _removeSessionFiles(TorrentSession session) async {
+    final bool explicit =
+        session.isDownload ||
+        (_store != null &&
+            _isExplicitDownload(_store!, session.result.infoHash));
+    await _enginePostQuiet(
+      '/torrents/${session.result.infoHash}/remove',
+      <String, dynamic>{'deleteFiles': !explicit},
+    );
+    if (!explicit) {
+      try {
+        await Directory(session.dirPath).delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  /// Drop the prefetch (stale: left the anime, changed
+  /// season/episode, another torrent took over, app closing).
+  /// Streamed prefetched files are deleted; explicit Downloads
+  /// are never touched.
+  Future<void> dropPrefetch() async {
+    _prefetchGeneration++;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
+    final TorrentSession? session = prefetchSession.value;
+    prefetchSession.value = null;
+    if (session != null) await _removeSessionFiles(session);
+  }
+
+  /// Promote the prefetch to the active (playing) session: the
+  /// current episode stops (streamed files deleted as usual),
+  /// the prefetched torrent — head already downloaded — takes
+  /// over with no re-add and no buffering wait.
+  Future<TorrentSession> _promotePrefetch(TorrentSession session) async {
+    _prefetchGeneration++;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
+    if (identical(prefetchSession.value, session)) {
+      prefetchSession.value = null;
+    }
+    if (activeSession.value != null) await stopSession();
+    session.downloadOnly = false;
+    activeSession.value = session;
+    await _persistSession(session);
+    _startPolling(session);
+    final SettingsStore? store = _store;
+    if (store != null) unawaited(enforceStreamCacheCap(store));
+    return session;
+  }
+
+  /// Next/autoplay landed on the prefetched episode: promote it
+  /// and return once its head is ready (usually already true —
+  /// instant play, no search, no buffering dialog). Returns
+  /// null when no matching prefetch exists; throws
+  /// [TorrentException] when the prefetched torrent cannot get
+  /// its head (caller falls back to the normal auto-pick flow).
+  Future<TorrentSession?> playPrefetched({
+    String? animeId,
+    int? anilistId,
+    required int episodeNumber,
+    int? seasonNumber,
+  }) async {
+    if (!prefetchMatches(
+      animeId: animeId,
+      anilistId: anilistId,
+      episodeNumber: episodeNumber,
+      seasonNumber: seasonNumber,
+    )) {
+      return null;
+    }
+    final TorrentSession session = await _promotePrefetch(
+      prefetchSession.value!,
+    );
+    if (!session.isComplete) {
+      await _waitForHead(session);
     }
     return session;
   }
@@ -800,15 +1043,15 @@ class TorrentService {
     }
   }
 
-  void _startPolling(TorrentSession session) {
-    _pollTimer?.cancel();
-    DateTime lastMirror = DateTime.fromMillisecondsSinceEpoch(0);
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
-      if (!identical(activeSession.value, session)) return;
-      final Map<String, dynamic>? st = await _engineStatus(
-        session.result.infoHash,
-      );
-      if (st == null || !identical(activeSession.value, session)) return;
+  /// Poll the engine once and fold the status into [session]
+  /// (progress + headBytes + peer peaks). Returns the previous
+  /// progress, or null when the engine had nothing to say.
+  Future<TorrentProgress?> _refreshProgress(TorrentSession session) async {
+    final Map<String, dynamic>? st = await _engineStatus(
+      session.result.infoHash,
+    );
+    if (st == null) return null;
+    {
       final TorrentProgress prev = session.progress.value;
       final int downloaded =
           (st['downloadedBytes'] as num?)?.toInt() ?? prev.downloadedBytes;
@@ -838,6 +1081,18 @@ class TorrentService {
         paused: st['paused'] == true,
         complete: complete,
       );
+      return prev;
+    }
+  }
+
+  void _startPolling(TorrentSession session) {
+    _pollTimer?.cancel();
+    DateTime lastMirror = DateTime.fromMillisecondsSinceEpoch(0);
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
+      if (!identical(activeSession.value, session)) return;
+      final TorrentProgress? prev = await _refreshProgress(session);
+      if (prev == null || !identical(activeSession.value, session)) return;
+      final bool complete = session.progress.value.complete;
       if (session.isDownload) {
         unawaited(_syncDownloadStore(session));
         if (DateTime.now().difference(lastMirror).inMilliseconds >= 1000) {
@@ -1376,6 +1631,13 @@ class TorrentService {
   /// storage summary) when > 0. Never throws.
   Future<int> purgeStreamCache(SettingsStore store) async {
     _store = store;
+    // 2.4.5: prefetched files are streamed cache — purge drops
+    // the prefetch too (launch/detach = app close; Settings
+    // clear-cache likewise). Pending prefetches abort.
+    _prefetchGeneration++;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
+    prefetchSession.value = null;
     int freed = 0;
     try {
       final Directory base = await _torrentsBaseDir();
@@ -1439,6 +1701,8 @@ class TorrentService {
       if (!await base.exists()) return 0;
       final String? activeHash = activeSession.value?.result.infoHash
           .toLowerCase();
+      final String? prefetchHash = prefetchSession.value?.result.infoHash
+          .toLowerCase();
       final List<(Directory, int, DateTime)> dirs =
           <(Directory, int, DateTime)>[];
       int total = 0;
@@ -1450,6 +1714,12 @@ class TorrentService {
         }
         if (_isExplicitDownload(store, hash)) continue;
         final int bytes = await _entityBytes(e);
+        if (prefetchHash != null && hash.toLowerCase() == prefetchHash) {
+          // 2.4.5: prefetch counts toward the cap but is never
+          // evicted out from under the engine.
+          total += bytes;
+          continue;
+        }
         DateTime modified;
         try {
           modified = (await e.stat()).modified;
@@ -1475,6 +1745,10 @@ class TorrentService {
 
   /// Delete a downloaded/partial torrent's files from disk.
   Future<void> removeDownload(String infoHash) async {
+    if (prefetchSession.value?.result.infoHash.toLowerCase() ==
+        infoHash.toLowerCase()) {
+      await dropPrefetch();
+    }
     final TorrentSession? session = activeSession.value;
     if (session != null &&
         session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
@@ -1492,6 +1766,7 @@ class TorrentService {
 
   void dispose() {
     _pollTimer?.cancel();
+    unawaited(dropPrefetch());
     unawaited(stopSession());
     if (_enginePort != null) {
       unawaited(_channel.invokeMethod<void>('stop').catchError((_) {}));

@@ -393,6 +393,8 @@ class TrailerPlayer extends ChangeNotifier {
             ('cache-pause', 'yes'),
             ('cache-pause-wait', '5'),
             ('cache-pause-initial', 'yes'),
+            ('cache-secs', '120'),
+            ('demuxer-seekable-cache', 'yes'),
           ]) {
             try {
               await platform.setProperty(prop.$1, prop.$2);

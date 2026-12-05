@@ -139,16 +139,14 @@ void main() {
       (Anime a) => opened = a,
     );
     await search(tester, 'The Garden of Words');
-    expect(find.text('THE GARDEN OF WORDS'), findsWidgets);
+    expect(find.text('The Garden of Words'), findsWidgets);
     expect(find.text("No anime found. Try another search."), findsNothing);
 
-    // Tapping opens Detail with a playable single-episode movie.
-    // The card sits below the fold on the 800x600 test surface —
-    // scroll it into view first (the tap point would otherwise be
-    // off-screen and the tap would miss).
-    await tester.ensureVisible(find.text('THE GARDEN OF WORDS').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('THE GARDEN OF WORDS').first);
+    // Tapping the suggestion row opens Detail with a playable
+    // single-episode movie.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('suggestion-anilist-10408')),
+    );
     await tester.pump();
     expect(opened, isNotNull);
     expect(opened!.anilistId, 10408);
@@ -170,7 +168,7 @@ void main() {
       (_) {},
     );
     await search(tester, 'Black Clover S2');
-    expect(find.text('BLACK CLOVER'), findsWidgets);
+    expect(find.text('Black Clover'), findsWidgets);
     expect(find.text("No anime found. Try another search."), findsNothing);
   });
 
@@ -192,7 +190,7 @@ void main() {
     );
     // Frieren is in the local catalogue — it still shows.
     // (Catalogue title is the full 'Frieren: Beyond Journey's End'.)
-    expect(find.text("FRIEREN: BEYOND JOURNEY'S END"), findsWidgets);
+    expect(find.text("Frieren: Beyond Journey's End"), findsWidgets);
   });
 
   testWidgets('diagnostic line shows what AniList actually returned',
@@ -214,11 +212,13 @@ void main() {
     );
     await pumpSearch(tester, anilist, (_) {});
     await search(tester, 'black clover');
-    expect(find.text('AniList: ok · 2 from AniList'), findsOneWidget);
-    // 0.2.41: results are split into Series/Movies sections and
-    // the Movies section sits below the fold in the 800x600 test
-    // viewport (ListView/GridView build it lazily), so scroll
-    // before asserting on the movie card.
+    // 2.4: no debug/status line is shown on screen any more —
+    // the diagnostic lives in AniListService.lastSearchDiagnostic
+    // (logs/tests only).
+    expect(find.textContaining('AniList:'), findsNothing);
+    // 2.4 (approved design): Netflix row — the movie card shows
+    // its title in normal case under the poster (the old grid
+    // uppercased it) with a green MOVIE badge.
     await tester.drag(
       find.byType(ListView).first,
       const Offset(0, -900),
@@ -226,12 +226,13 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(
-      find.text('BLACK CLOVER: SWORD OF THE WIZARD KING'),
+      find.text('Black Clover: Sword of the Wizard King'),
       findsWidgets,
     );
+    expect(find.text('MOVIE'), findsOneWidget);
   });
 
-  testWidgets('diagnostic line reports a failed lookup, not bare 0 results',
+  testWidgets('2.4: failed lookup shows the local-only banner, no debug line',
       (WidgetTester tester) async {
     final AniListService anilist = AniListService(
       client: MockClient((http.Request req) async {
@@ -247,10 +248,9 @@ void main() {
       find.text("Couldn't reach AniList — showing local results."),
       findsOneWidget,
     );
-    expect(
-      find.text('AniList: failed (no data) · local only'),
-      findsOneWidget,
-    );
+    // The diagnostic ("failed (no data) · local only") is no
+    // longer rendered anywhere on screen.
+    expect(find.textContaining('AniList:'), findsNothing);
   });
 
   testWidgets('0.2.17: clear (X) button empties the field + results',
@@ -268,7 +268,7 @@ void main() {
     expect(find.byTooltip('Clear search'), findsNothing);
 
     await search(tester, 'monster');
-    expect(find.text('MONSTER'), findsWidgets);
+    expect(find.text('Monster'), findsWidgets);
 
     // X appears once the field is non-empty.
     expect(find.byTooltip('Clear search'), findsOneWidget);
@@ -284,7 +284,7 @@ void main() {
       isEmpty,
     );
     expect(find.byTooltip('Clear search'), findsNothing);
-    expect(find.text('MONSTER'), findsNothing);
+    expect(find.text('Monster'), findsNothing);
     expect(find.textContaining('results'), findsNothing);
   });
 }

@@ -58,8 +58,12 @@ class KitsuSearch {
       if (resp.statusCode != 200) {
         return (results: <Anime>[], dropped: 0, failed: true);
       }
+      // 2.4: decode the raw bytes as UTF-8 — `resp.body` decodes
+      // as latin1 when the Content-Type carries no charset (Kitsu
+      // sends `application/vnd.api+json` with none), which
+      // mojibakes non-ASCII titles ("Kaiyū" → "KaiyÅ«").
       final Map<String, dynamic> json =
-          jsonDecode(resp.body) as Map<String, dynamic>;
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       final ({List<Anime> results, int dropped}) parsed =
           parseSearchResults(json);
       return (results: parsed.results, dropped: parsed.dropped, failed: false);
@@ -131,6 +135,13 @@ class KitsuSearch {
   /// same `anilist-<id>` key, same 0–5 rating scale (Kitsu's
   /// `averageRating` is 0–100, sent as a STRING, e.g. "69.23"),
   /// same purple gradient, movies forced to 1 episode.
+  ///
+  /// 2.4: `showType: 'movie'` maps to `isMovie: true` — without
+  /// this every Kitsu-fallback movie (Jujutsu Kaisen 0, the MHA
+  /// movies) landed in the Series section, because [Anime.isMovie]
+  /// defaults to false. Kitsu showTypes are TV / movie / OVA /
+  /// ONA / special / music — only 'movie' is a movie; specials
+  /// and OVAs stay series (they are not AniList MOVIE format).
   static Anime? animeFromKitsu(
     Map<String, dynamic> entry,
     Map<String, String> mappings,
@@ -171,6 +182,10 @@ class KitsuSearch {
       synopsis: (attrs['synopsis'] as String? ?? '').trim(),
       posterUrl: posterUrl,
       gradient: const <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+      // 2.4: Kitsu `showType: 'movie'` is an AniList MOVIE — the
+      // search screen groups by this flag, so leaving it at the
+      // default false put every fallback movie under Series.
+      isMovie: showType == 'movie',
     );
   }
 

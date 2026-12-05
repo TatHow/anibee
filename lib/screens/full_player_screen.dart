@@ -26,6 +26,7 @@ import '../widgets/motion.dart';
 import '../widgets/polish.dart';
 import '../widgets/poster.dart';
 import '../widgets/server_sheet.dart';
+import '../widgets/settings_row.dart';
 import '../widgets/subtitle_overlay.dart';
 import '../widgets/top_notification.dart';
 
@@ -2789,7 +2790,10 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                 ),
                 onTap: () => unawaited(_loadSubtitleFile()),
               ),
-              const Divider(color: AppTheme.trackDark, height: 1),
+              // 2.4: Settings divider after the row — the same
+              // widget the Settings screen uses (the old full-bleed
+              // track-coloured Divider here did not match it).
+              const SettingsDivider(),
               _panelSectionHeader('SUBTITLE STYLE'),
               _buildSubtitlePreview(),
               const SizedBox(height: 6),
@@ -3021,6 +3025,9 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                   unawaited(_store.setSubManualPercent(v));
                 },
               ),
+              // 2.4: Settings divider after the Manual position
+              // control (label row + slider are one row).
+              const SettingsDivider(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: Text(
@@ -3042,7 +3049,10 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                   _applySubtitlePipeline();
                 },
               ),
-              const Divider(color: AppTheme.trackDark, height: 1),
+              // 2.4: Settings divider after the Delay control — the
+              // old full-bleed track-coloured Divider here did not
+              // match the Settings rows.
+              const SettingsDivider(),
               _panelSectionHeader('DIAGNOSTICS'),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -3258,6 +3268,14 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
 
   /// One selectable row in a panel: label + an accent radio when
   /// selected (never a hardcoded gold).
+  ///
+  /// 2.4: every row carries the Settings divider after it — the
+  /// same [SettingsDivider] the Settings screen uses (same colour,
+  /// thickness, insets), so Audio / Subtitles / Quality / Sleep all
+  /// read like the Settings rows the user pointed at. The key lives
+  /// on the wrapping Column (it used to sit on the ListTile) so the
+  /// 0.2.12 dedup-by-label identity still holds when the track list
+  /// mutates mid-playback.
   Widget _panelTrackRow({
     Key? key,
     required String label,
@@ -3265,15 +3283,22 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     required Color accent,
     required VoidCallback onTap,
   }) {
-    return ListTile(
+    return Column(
       key: key,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-      title: Text(
-        label,
-        style: const TextStyle(color: Colors.white, fontSize: 14),
-      ),
-      trailing: _PanelRadio(selected: selected, accent: accent),
-      onTap: onTap,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          title: Text(
+            label,
+            style: const TextStyle(color: Colors.white, fontSize: 14),
+          ),
+          trailing: _PanelRadio(selected: selected, accent: accent),
+          onTap: onTap,
+        ),
+        const SettingsDivider(),
+      ],
     );
   }
 
@@ -3283,7 +3308,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     required VoidCallback onMinus,
     required VoidCallback onPlus,
   }) {
-    return Padding(
+    // 2.4: Settings divider after the row — same widget the
+    // Settings screen uses (see _panelTrackRow).
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         children: <Widget>[
@@ -3309,6 +3340,9 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
           _StepperButton(icon: Icons.add_rounded, onTap: onPlus),
         ],
       ),
+        ),
+        const SettingsDivider(),
+      ],
     );
   }
 
@@ -3318,7 +3352,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     required List<DropdownMenuItem<T>> items,
     required ValueChanged<T?> onChanged,
   }) {
-    return Padding(
+    // 2.4: Settings divider after the row — same widget the
+    // Settings screen uses (see _panelTrackRow).
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         children: <Widget>[
@@ -3362,6 +3402,9 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
           ),
         ],
       ),
+        ),
+        const SettingsDivider(),
+      ],
     );
   }
 
@@ -3377,18 +3420,28 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     // screenshot, 2026-11-25: "pura green chotasa"). Clean switch:
     // white knob on the accent track when ON, white knob on a
     // muted track when OFF.
-    return SwitchListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-      title: Text(
-        label,
-        style: const TextStyle(color: Colors.white, fontSize: 14),
-      ),
-      value: value,
-      activeThumbColor: Colors.white,
-      activeTrackColor: accent,
-      inactiveThumbColor: Colors.white,
-      inactiveTrackColor: Colors.white24,
-      onChanged: onChanged,
+    //
+    // 2.4: Settings divider after the row — same widget the
+    // Settings screen uses (see _panelTrackRow).
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SwitchListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          title: Text(
+            label,
+            style: const TextStyle(color: Colors.white, fontSize: 14),
+          ),
+          value: value,
+          activeThumbColor: Colors.white,
+          activeTrackColor: accent,
+          inactiveThumbColor: Colors.white,
+          inactiveTrackColor: Colors.white24,
+          onChanged: onChanged,
+        ),
+        const SettingsDivider(),
+      ],
     );
   }
 

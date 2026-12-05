@@ -80,6 +80,14 @@ class _DetailScreenState extends State<DetailScreen> {
   /// single season → no selector is shown.
   List<SeasonInfo> _seasons = <SeasonInfo>[];
   bool _selectingSeason = false;
+  // 2.4: season load state — the pills used to appear only when
+  // the chain landed, with nothing shown while loading and nothing
+  // at all when the fetch failed (rate limit), so the page silently
+  // showed a flat episode list and the pills came and went between
+  // opens ("kavi dikhrha kavi nahi"). Now the section shows a
+  // loading row while fetching and a retry row on failure.
+  bool _seasonsLoading = false;
+  bool _seasonsFailed = false;
 
   /// In-flight season-chain load (0.2.30): autoPlay waits for it
   /// so the season number is attached before resolving.
@@ -176,8 +184,19 @@ class _DetailScreenState extends State<DetailScreen> {
     final int? anilistId =
         _anime.anilistId ?? await _services.anilist.resolveId(_anime.title);
     if (anilistId == null) return;
-    final Anime? full = await _services.anilist.mediaById(anilistId);
-    if (!mounted || full == null) return;
+    // 2.4: best-effort means best-effort — mediaById throws on a
+    // 429 / network failure (it uses _post, not _postSafe), and an
+    // uncaught throw here used to surface as an async error on
+    // every rate-limited Detail open. Swallow it: the opener's
+    // data stays as-is.
+    Anime? loaded;
+    try {
+      loaded = await _services.anilist.mediaById(anilistId);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || loaded == null) return;
+    final Anime full = loaded;
     final bool needsSynopsis =
         _anime.synopsis.isEmpty && full.synopsis.isNotEmpty;
     final bool needsEpisodes =
@@ -203,19 +222,47 @@ class _DetailScreenState extends State<DetailScreen> {
 
   /// Fetch the season chain for this anime (one GraphQL query when
   /// there is no sequel/prequel — the walk stops at the first hop).
-  /// Failure = no selector; the episode list stays as-is.
   /// 0.2.9: most catalogue titles have NO stored anilistId (My Hero
   /// Academia didn't — the 0.2.8 phone test showed no selector), so
   /// resolve by title first, exactly like the Miruro resolver does.
   /// Unresolvable = no selector, episode list as-is.
+  ///
+  /// 2.4: a FAILED fetch (null from [fetchSeasons] — rate limit /
+  /// network, retried once per hop inside the walk) is NOT the same
+  /// as a single-season anime: it sets [_seasonsFailed] so the UI
+  /// offers a retry instead of silently showing the flat list.
+  /// When the chain lands, the episode list is rebuilt from the
+  /// current season's own episode count when it differs from the
+  /// opener's count — catalogue/remote entries sometimes carry a
+  /// merged franchise total (Demon Slayer opened on a flat 001-063
+  /// list; S1 is 26), and the chain already knows the true count,
+  /// so no extra query is needed. Thumbnails + Kitsu metadata are
+  /// re-run after a rebuild, like [_selectSeason] does.
   Future<void> _loadSeasons() async {
+    if (_seasonsLoading) return;
+    setState(() {
+      _seasonsLoading = true;
+      _seasonsFailed = false;
+    });
     int? anilistId = _anime.anilistId;
     anilistId ??= await _services.anilist.resolveId(_anime.title);
-    if (anilistId == null) return;
-    final List<SeasonInfo> seasons = await _services.anilist.fetchSeasons(
+    if (anilistId == null) {
+      if (!mounted) return;
+      setState(() => _seasonsLoading = false);
+      return;
+    }
+    final List<SeasonInfo>? seasons = await _services.anilist.fetchSeasons(
       anilistId,
     );
     if (!mounted) return;
+    if (seasons == null) {
+      // The walk failed (not "one season") — show the retry row.
+      setState(() {
+        _seasonsLoading = false;
+        _seasonsFailed = true;
+      });
+      return;
+    }
     if (seasons.length > 1) {
       // 0.2.30: heal the season number for entries opened from
       // Search / Continue Watching, which never carried one —
@@ -223,12 +270,36 @@ class _DetailScreenState extends State<DetailScreen> {
       final int? number = _anime.anilistId == null
           ? null
           : seasonNumberFor(_anime.anilistId!, seasons);
+      // The current season is the resolved id — NOT _anime.anilistId,
+      // which is null for entries that resolved by title (the MHA
+      // catalogue case); force-unwrapping it crashed _loadSeasons.
+      final int currentId = anilistId;
+      final SeasonInfo current = seasons.firstWhere(
+        (SeasonInfo s) => s.id == currentId,
+        orElse: () => seasons.first,
+      );
+      // The chain knows the current season's true episode count —
+      // rebuild the flat list when the opener's count was a merged
+      // franchise total (or otherwise stale).
+      final bool rebuildEpisodes =
+          current.episodes > 0 && current.episodes != _anime.episodeCount;
       setState(() {
         _seasons = seasons;
         if (number != null && _anime.seasonNumber != number) {
           _anime = _anime.copyWith(seasonNumber: number);
         }
+        if (rebuildEpisodes) {
+          _anime = _anime.copyWith(episodeCount: current.episodes);
+          _episodes = mockEpisodes(_anime);
+        }
+        _seasonsLoading = false;
       });
+      if (rebuildEpisodes) {
+        unawaited(_loadEpisodeThumbnails());
+        unawaited(_loadEpisodeMetadata());
+      }
+    } else {
+      setState(() => _seasonsLoading = false);
     }
   }
 
@@ -1414,6 +1485,16 @@ class _DetailScreenState extends State<DetailScreen> {
                       // more than one season (AniList SEQUEL/PREQUEL chain).
                       // Switching loads that season's own entry and its
                       // episodes through the existing path.
+                      //
+                      // 2.4: the selector used to appear only when the
+                      // chain had already landed — while loading there
+                      // was nothing, and when the fetch failed (rate
+                      // limit) there was nothing either, so the page
+                      // silently showed the flat episode list and the
+                      // pills came and went between opens. Now a
+                      // loading row shows while fetching, and a retry
+                      // row when the fetch failed — a flat list with
+                      // no pills is never the silent failure state.
                       if (_seasons.length > 1)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
@@ -1494,6 +1575,59 @@ class _DetailScreenState extends State<DetailScreen> {
                                         ),
                                       ),
                                   ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else if (_seasonsFailed)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Seasons load nahi hue — dobara try karo.',
+                                  style: TextStyle(
+                                    color: secondaryText,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () {
+                                  unawaited(_loadSeasons());
+                                },
+                                child: Text(
+                                  'Retry',
+                                  style: TextStyle(
+                                    color: accent,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else if (_seasonsLoading)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Seasons load ho rahe hain…',
+                                style: TextStyle(
+                                  color: secondaryText,
+                                  fontSize: 13,
                                 ),
                               ),
                             ],

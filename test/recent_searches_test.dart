@@ -13,8 +13,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 0.2.25: recent searches on the Search screen. Only searches
 /// the user actually SUBMITTED count — not keystrokes. The store
 /// unit tests cover add / dedupe / cap / persist / remove /
-/// clear; the widget tests cover the section showing saved terms
-/// and tapping one to re-run it.
+/// clear. 2.4: the recents SECTION is gone from the UI (suggestions
+/// only while typing) — the widget tests now assert the section
+/// never appears, and that submitting still records the term.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -139,20 +140,15 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('section shows saved terms, most recent first',
+    testWidgets('2.4: no recents section even with saved terms',
         (tester) async {
       final SettingsStore store = await seededStore();
       await pumpSearchWith(tester, store);
-      expect(find.text('Recent searches'), findsOneWidget);
-      expect(find.text('Bleach'), findsOneWidget);
-      expect(find.text('Naruto'), findsOneWidget);
-      // Most recent first: Bleach above Naruto.
-      final Offset bleach =
-          tester.getCenter(find.text('Bleach'));
-      final Offset naruto =
-          tester.getCenter(find.text('Naruto'));
-      expect(bleach.dy, lessThan(naruto.dy));
-      expect(find.text('Clear all'), findsOneWidget);
+      expect(find.text('Recent searches'), findsNothing);
+      expect(find.text('Clear all'), findsNothing);
+      // The terms are still recorded in the store — just never
+      // shown on the search home state any more.
+      expect(store.recentSearches, <String>['Bleach', 'Naruto']);
     });
 
     testWidgets('no section when there is no history', (tester) async {
@@ -160,46 +156,6 @@ void main() {
       await store.clearRecentSearches();
       await pumpSearchWith(tester, store);
       expect(find.text('Recent searches'), findsNothing);
-    });
-
-    testWidgets('tapping a term fills the field and searches',
-        (tester) async {
-      final SettingsStore store = await seededStore();
-      await pumpSearchWith(tester, store);
-      await tester.tap(find.text('Naruto'));
-      // Debounce (400 ms) + mock call settle, like the search
-      // tests. The section hides once the query is non-empty.
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump();
-      expect(find.text('Recent searches'), findsNothing);
-      final TextField field =
-          tester.widget(find.byType(TextField));
-      expect(field.controller?.text, 'Naruto');
-      // Local catalogue match for the re-run search.
-      expect(find.text('Naruto'), findsWidgets);
-    });
-
-    testWidgets('per-item X removes that term', (tester) async {
-      final SettingsStore store = await seededStore();
-      await pumpSearchWith(tester, store);
-      // Two per-item X icons (one per row) while the query is
-      // empty — the first row is Bleach.
-      expect(find.byIcon(Icons.close_rounded), findsNWidgets(2));
-      await tester.tap(find.byIcon(Icons.close_rounded).first);
-      await tester.pump();
-      expect(find.text('Bleach'), findsNothing);
-      expect(find.text('Naruto'), findsOneWidget);
-      expect(store.recentSearches, <String>['Naruto']);
-    });
-
-    testWidgets('Clear all empties the section', (tester) async {
-      final SettingsStore store = await seededStore();
-      await pumpSearchWith(tester, store);
-      await tester.tap(find.text('Clear all'));
-      await tester.pump();
-      expect(find.text('Recent searches'), findsNothing);
-      expect(store.recentSearches, isEmpty);
     });
 
     testWidgets('submitting a search records it', (tester) async {

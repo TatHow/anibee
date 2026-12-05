@@ -301,7 +301,10 @@ List<Anime> mockCatalogue() {
       title: 'Demon Slayer: Kimetsu no Yaiba',
       rating: 4.3,
       year: 2019,
-      episodeCount: 63,
+      // 2.4: S1 is 26 episodes — the old 63 was the merged
+      // franchise total (26+11+11+8+7 Mugen TV), which made Detail
+      // open on one flat 001-063 list instead of S1's episodes.
+      episodeCount: 26,
       genres: <String>['Action', 'Fantasy', 'Supernatural'],
       synopsis: 'After a demon attack leaves his family slain and his sister cursed, Tanjiro embarks upon a perilous journey to find a cure and avenge those he\'s lost.',
       posterUrl: 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx101922-WBsBl0ClmgYL.jpg',
@@ -798,6 +801,7 @@ List<Anime> mockMovies() {
   return <Anime>[
     const Anime(
       id: 'movie-your-name',
+      isMovie: true,
       title: 'Your Name',
       rating: 4.4,
       year: 2016,
@@ -811,6 +815,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-spirited-away',
+      isMovie: true,
       title: 'Spirited Away',
       rating: 4.4,
       year: 2001,
@@ -824,6 +829,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-mugen-train',
+      isMovie: true,
       title: 'Demon Slayer: Mugen Train',
       rating: 4.2,
       year: 2020,
@@ -836,6 +842,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-jujutsu-kaisen-0',
+      isMovie: true,
       title: 'Jujutsu Kaisen 0',
       rating: 4.1,
       year: 2021,
@@ -848,6 +855,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-a-silent-voice',
+      isMovie: true,
       title: 'A Silent Voice',
       rating: 4.4,
       year: 2016,
@@ -861,6 +869,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-weathering-with-you',
+      isMovie: true,
       title: 'Weathering With You',
       rating: 4.0,
       year: 2019,
@@ -873,6 +882,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-suzume',
+      isMovie: true,
       title: 'Suzume',
       rating: 4.0,
       year: 2022,
@@ -885,6 +895,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-boy-and-the-heron',
+      isMovie: true,
       title: 'The Boy and the Heron',
       rating: 3.8,
       year: 2023,
@@ -897,6 +908,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-violet-evergarden',
+      isMovie: true,
       title: 'Violet Evergarden: The Movie',
       rating: 4.2,
       year: 2020,
@@ -907,6 +919,7 @@ List<Anime> mockMovies() {
     ),
     const Anime(
       id: 'movie-one-piece-film-red',
+      isMovie: true,
       title: 'One Piece Film: Red',
       rating: 3.8,
       year: 2022,

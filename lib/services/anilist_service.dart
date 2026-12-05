@@ -740,15 +740,30 @@ class AniListService {
   /// on any failure — the detail screen then shows no selector and
   /// the episode list stays as-is. Each hop is one public GraphQL
   /// query; the walk caps at 12 hops per direction.
-  Future<List<SeasonInfo>> fetchSeasons(int anilistId) async {
+  ///
+  /// 2.4: returns null when the walk itself FAILED (a hop came back
+  /// empty — rate limit / network / Cloudflare), so the caller can
+  /// tell "seasons failed to load" (retry) apart from "this anime
+  /// genuinely has one season" (empty list, no selector, no retry).
+  /// A null hop is retried once after 1 s inside [_seasonRelations]
+  /// — a single dropped request must not wipe the whole chain.
+  /// Without this distinction the phone showed a flat episode list
+  /// with no selector whenever AniList 429'd mid-walk, and reopening
+  /// the same title later (rate limit cleared) showed the pills —
+  /// "kavi dikhrha kavi nahi".
+  Future<List<SeasonInfo>?> fetchSeasons(int anilistId) async {
     try {
       final Map<int, SeasonNode> byId = <int, SeasonNode>{};
+      bool failed = false;
       // Walk PREQUELs back to the first season, then SEQUELs forward.
       int? current = anilistId;
       int hops = 0;
       while (current != null && hops < 12 && !byId.containsKey(current)) {
         final SeasonNode? node = await _seasonRelations(current);
-        if (node == null) break;
+        if (node == null) {
+          failed = true;
+          break;
+        }
         byId[current] = node;
         current = node.prequelId;
         hops++;
@@ -764,23 +779,44 @@ class AniListService {
         final SeasonNode? node = byId[current];
         if (node == null) {
           final SeasonNode? fetched = await _seasonRelations(current);
-          if (fetched == null) break;
+          if (fetched == null) {
+            failed = true;
+            break;
+          }
           byId[current] = fetched;
         }
         ordered.add(current);
         current = byId[current]!.sequelId;
         hops++;
       }
+      // A failed hop truncates the walk — a half-walked chain is
+      // worse than none (it would show the wrong seasons), so a
+      // failed walk reports null and the caller retries / offers
+      // a manual retry instead of showing a partial chain.
+      if (failed) return null;
       return buildSeasonChain(anilistId, byId);
     } catch (_) {
-      return <SeasonInfo>[];
+      return null;
     }
   }
 
   /// One hop of the season walk: this entry's own season info plus
   /// the ids of its TV PREQUEL / SEQUEL neighbours (null when none).
   /// Null on any failure (the caller treats it as the end of the chain).
+  ///
+  /// 2.4: one retry after 1 s when the first attempt comes back
+  /// empty — AniList 429s and Cloudflare hiccups are transient,
+  /// and a single dropped hop used to truncate the whole walk.
   Future<SeasonNode?> _seasonRelations(int anilistId) async {
+    final SeasonNode? first = await _seasonRelationsOnce(anilistId);
+    if (first != null) return first;
+    await Future<void>.delayed(const Duration(seconds: 1));
+    return _seasonRelationsOnce(anilistId);
+  }
+
+  /// One attempt of [_seasonRelations] (no retry). Null on any
+  /// failure — the caller decides what the failure means.
+  Future<SeasonNode?> _seasonRelationsOnce(int anilistId) async {
     final String q =
         '{Media(id:$anilistId,type:ANIME){id title{romaji english} format'
         ' episodes seasonYear relations{edges{relationType node{id'
@@ -1326,8 +1362,13 @@ class AniListService {
     if (resp.statusCode != 200) {
       throw AniListException('AniList HTTP ${resp.statusCode}');
     }
+    // 2.4: decode the raw bytes as UTF-8 — `resp.body` decodes as
+    // latin1 when the Content-Type carries no charset (AniList
+    // sends `application/json` with none), which mojibakes
+    // non-ASCII titles ("Kaiyū" → "KaiyÅ«"). This is the single
+    // decode spot for every AniList call in the app.
     final Map<String, dynamic> decoded =
-        jsonDecode(resp.body) as Map<String, dynamic>;
+        jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
     if (decoded['errors'] != null) {
       final List<dynamic> errors = decoded['errors'] as List<dynamic>;
       final String message = errors.isNotEmpty

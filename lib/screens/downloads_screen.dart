@@ -239,6 +239,20 @@ class _DownloadsList extends StatelessWidget {
                         'episodes + torrents',
                         style: TextStyle(color: secondaryText, fontSize: 12),
                       ),
+                      // 0.2.40: streamed torrent files auto-delete
+                      // on app close — the last purge's freed
+                      // space, so the user sees where it went.
+                      if (store.lastStreamPurgeBytes > 0) ...<Widget>[
+                        const SizedBox(height: 2),
+                        Text(
+                          'Stream cache cleared — freed '
+                          '${formatBytes(store.lastStreamPurgeBytes)}',
+                          style: TextStyle(
+                            color: secondaryText,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

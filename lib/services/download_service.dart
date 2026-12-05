@@ -548,11 +548,26 @@ class DownloadService {
         }
       }
     }
+    // 0.2.40: a completed torrent download plays back through
+    // the torrent source — the player records it so Continue
+    // Watching resumes via torrent, not online.
+    final bool isTorrent = record?['kind'] == 'torrent';
     return ResolvedStream(
       url: 'file://$path',
       label: 'Offline',
       source: 'Offline',
       subtitles: subs,
+      torrentInfoHash: isTorrent ? record!['infoHash'] as String? : null,
+      torrentMagnet: isTorrent ? record!['magnet'] as String? : null,
+      torrentUrl: isTorrent ? record!['torrentUrl'] as String? : null,
+      torrentTitle: isTorrent ? record!['torrentTitle'] as String? : null,
+      torrentSource: isTorrent ? record!['source'] as String? : null,
+      torrentSeeders: isTorrent
+          ? (record!['seeders'] as num?)?.toInt()
+          : null,
+      torrentSizeBytes: isTorrent
+          ? (record!['totalBytes'] as num?)?.toInt()
+          : null,
     );
   }
 

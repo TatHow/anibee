@@ -487,4 +487,81 @@ void main() {
     expect(find.text('001-012'), findsNothing);
     expect(find.text('12'), findsOneWidget);
   });
+
+  /// 0.2.40: the active-session card is scoped to this anime (+
+  /// episode/season for series) — a Black Clover S02E09 download
+  /// must not appear on the Your Name. page (user screenshot).
+  group('session card scoping', () {
+    const Anime blackClover = Anime(
+      id: 'anilist-999',
+      title: 'Black Clover',
+      rating: 4.5,
+      year: 2017,
+      episodeCount: 12,
+      genres: <String>['Action'],
+      synopsis: 'Asta.',
+      gradient: <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+      anilistId: 999,
+      seasonNumber: 2,
+    );
+
+    TorrentSession sessionFor({int episode = 9, int? season = 2}) {
+      return TorrentSession(
+        result: const TorrentResult(
+          source: 'Nyaa',
+          title: '[Test] Black Clover S02E09 1080p',
+          infoHash: 'dddddddddddddddddddddddddddddddddddddddd',
+          magnet:
+              'magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd',
+          seeders: 152,
+          leechers: 3,
+          downloads: 100,
+          sizeBytes: 553 * 1024 * 1024,
+        ),
+        dirPath: '/tmp',
+        fileName: 'ep09.mkv',
+        fileSize: 553 * 1024 * 1024,
+        animeId: 'anilist-999',
+        anilistId: 999,
+        episodeNumber: episode,
+        seasonNumber: season,
+      );
+    }
+
+    testWidgets('card hidden on a different anime',
+        (WidgetTester tester) async {
+      torrents.activeSession.value = sessionFor();
+      await pumpSection(
+        tester,
+        search: searchWith(episodeXml),
+        anime: frieren,
+        initialEpisode: 7,
+      );
+      expect(find.textContaining('Black Clover'), findsNothing);
+    });
+
+    testWidgets('card hidden for a different episode of the same anime',
+        (WidgetTester tester) async {
+      torrents.activeSession.value = sessionFor(episode: 9);
+      await pumpSection(
+        tester,
+        search: searchWith(episodeXml),
+        anime: blackClover,
+        initialEpisode: 10,
+      );
+      expect(find.textContaining('Black Clover'), findsNothing);
+    });
+
+    testWidgets('card shows for the same anime + episode + season',
+        (WidgetTester tester) async {
+      torrents.activeSession.value = sessionFor(episode: 9);
+      await pumpSection(
+        tester,
+        search: searchWith(episodeXml),
+        anime: blackClover,
+        initialEpisode: 9,
+      );
+      expect(find.textContaining('Black Clover'), findsOneWidget);
+    });
+  });
 }

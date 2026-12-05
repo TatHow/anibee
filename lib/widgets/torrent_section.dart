@@ -247,14 +247,24 @@ class _TorrentSectionState extends State<TorrentSection> {
     // download started from the popup stays visible here. It sits
     // above the mirrored Online layout; with no session running
     // the tab starts exactly where Online's season/episodes do.
+    // 0.2.40: the card is SCOPED to this anime (+ episode/season
+    // for series) — an active Black Clover download must never
+    // show on the Your Name. page. The Downloads tab still shows
+    // every download globally.
     return ValueListenableBuilder<TorrentSession?>(
       valueListenable: widget.torrents.activeSession,
       builder: (BuildContext context, TorrentSession? session, Widget? _) {
-        final double topPad = session == null ? 24 : 16;
+        final bool showCard =
+            session != null &&
+            session.belongsTo(
+              widget.anime,
+              episode: _isMovie ? null : _episode,
+            );
+        final double topPad = showCard ? 16 : 24;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            if (session != null)
+            if (showCard)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
                 child: _ActiveSessionCard(

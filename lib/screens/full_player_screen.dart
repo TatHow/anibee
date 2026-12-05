@@ -19,7 +19,6 @@ import '../services/cast_relay.dart';
 import '../services/cast_service.dart';
 import '../services/download_service.dart';
 import '../services/miruro_resolver.dart';
-import '../services/torrent_service.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import '../widgets/episode_card.dart';
@@ -128,7 +127,6 @@ class FullPlayerScreen extends StatefulWidget {
     this.downloads,
     this.castService,
     this.castRelay,
-    this.torrentService,
   });
 
   final TrailerPlayer trailer;
@@ -143,12 +141,6 @@ class FullPlayerScreen extends StatefulWidget {
   /// directly instead.
   final DownloadService? downloads;
 
-  /// Torrent service (0.2.36): set when the current stream is a
-  /// torrent — the player shows a small download-progress chip
-  /// (%, speed, peers, pause/resume) above the video. Null for
-  /// server/debrid streams. The chip follows the service's active
-  /// session, so in-player episode switches keep it in sync.
-  final TorrentService? torrentService;
 
   /// AniList service (0.2.4): resolves malId for AniSkip when the
   /// anime has an anilistId but no malId (the local catalogue). Null
@@ -785,14 +777,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       unawaited(_store.clearResumeSeconds(_resumeKey));
       unawaited(_store.clearResumeDuration(_resumeKey));
       unawaited(_store.markEpisodeCompleted(_resumeKey));
-      unawaited(
-        _store.recordWatch(
-          anime: widget.anime,
-          episode: _currentEpisode.number,
-          positionSeconds: dur.inSeconds.toDouble(),
-          durationSeconds: dur.inSeconds.toDouble(),
-        ),
-      );
+      _recordWatchForCurrent(dur, dur);
       // 0.2.11: episode watched to completion — push the episode
       // number to AniList + auto-delete the download (once per
       // episode; this branch can run on repeated 30 s saves).
@@ -853,12 +838,33 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   void _saveInProgress(Duration pos, Duration dur) {
     unawaited(_store.setResumeSeconds(_resumeKey, pos.inSeconds.toDouble()));
     unawaited(_store.setResumeDuration(_resumeKey, dur.inSeconds.toDouble()));
+    _recordWatchForCurrent(pos, dur);
+  }
+
+  /// Record Continue Watching for the current episode + position,
+  /// carrying the CURRENT stream's source (0.2.40): a torrent
+  /// play records 'torrent' + the torrent's identity, so a CW tap
+  /// resumes through the torrent; anything else records 'online'.
+  /// `_currentStream` is refreshed on every episode/server/
+  /// quality switch, so this always describes the stream that
+  /// produced this position.
+  void _recordWatchForCurrent(Duration position, Duration dur) {
+    final ResolvedStream? s = _currentStream;
+    final bool isTorrent = s?.isTorrent ?? false;
     unawaited(
       _store.recordWatch(
         anime: widget.anime,
         episode: _currentEpisode.number,
-        positionSeconds: pos.inSeconds.toDouble(),
+        positionSeconds: position.inSeconds.toDouble(),
         durationSeconds: dur.inSeconds.toDouble(),
+        source: isTorrent ? 'torrent' : 'online',
+        torrentInfoHash: s?.torrentInfoHash,
+        torrentMagnet: s?.torrentMagnet,
+        torrentUrl: s?.torrentUrl,
+        torrentTitle: s?.torrentTitle,
+        torrentSource: s?.torrentSource,
+        torrentSeeders: s?.torrentSeeders,
+        torrentSizeBytes: s?.torrentSizeBytes,
       ),
     );
   }
@@ -3193,6 +3199,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       headers: stream.headers,
       variants: stream.variants,
       subtitles: stream.subtitles,
+      torrentInfoHash: stream.torrentInfoHash,
+      torrentMagnet: stream.torrentMagnet,
+      torrentUrl: stream.torrentUrl,
+      torrentTitle: stream.torrentTitle,
+      torrentSource: stream.torrentSource,
+      torrentSeeders: stream.torrentSeeders,
+      torrentSizeBytes: stream.torrentSizeBytes,
     );
     // 0.2.19: while casting, the new quality loads on the TV at the
     // TV's position — the local player stays paused.
@@ -3892,98 +3905,6 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                       ),
                     ),
                   ),
-                ),
-              // 0.2.36: torrent download chip — shows while a torrent
-              // session is active (%, speed, peers, pause/resume),
-              // even when the controls are hidden, like the 2x
-              // indicator. Below the top bar so it never overlaps
-              // it; only the pause/resume button takes taps.
-              if (widget.torrentService != null)
-                ValueListenableBuilder<TorrentSession?>(
-                  valueListenable: widget.torrentService!.activeSession,
-                  builder:
-                      (
-                        BuildContext context,
-                        TorrentSession? session,
-                        Widget? _,
-                      ) {
-                        if (session == null) return const SizedBox.shrink();
-                        return Positioned(
-                          top: 92,
-                          left: 0,
-                          right: 0,
-                          child: Center(
-                            child: ValueListenableBuilder<TorrentProgress>(
-                              valueListenable: session.progress,
-                              builder:
-                                  (
-                                    BuildContext context,
-                                    TorrentProgress p,
-                                    Widget? _,
-                                  ) {
-                                    if (p.complete) {
-                                      return const SizedBox.shrink();
-                                    }
-                                    return Container(
-                                      key: const ValueKey(
-                                        'torrent-progress-chip',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 6,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withValues(
-                                          alpha: 0.6,
-                                        ),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          const Icon(
-                                            Icons.download_rounded,
-                                            size: 14,
-                                            color: Colors.white,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            p.paused
-                                                ? 'Paused ${p.percentLabel}'
-                                                : '${p.percentLabel} · ${p.speedLabel} · ${p.peers} peers',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          GestureDetector(
-                                            onTap: () {
-                                              unawaited(
-                                                p.paused
-                                                    ? widget.torrentService!
-                                                          .resumeSession()
-                                                    : widget.torrentService!
-                                                          .pauseSession(),
-                                              );
-                                            },
-                                            child: Icon(
-                                              p.paused
-                                                  ? Icons.play_arrow_rounded
-                                                  : Icons.pause_rounded,
-                                              size: 16,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  },
-                            ),
-                          ),
-                        );
-                      },
                 ),
               if (_autoplayVisible)
                 _AutoplayOverlay(

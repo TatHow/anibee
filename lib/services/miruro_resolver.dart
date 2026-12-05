@@ -21,7 +21,21 @@ class ResolvedStream {
     this.headers = const <String, String>{},
     this.variants = const <StreamVariant>[],
     this.subtitles = const <SubtitleInfo>[],
+    this.torrentInfoHash,
+    this.torrentMagnet,
+    this.torrentUrl,
+    this.torrentTitle,
+    this.torrentSource,
+    this.torrentSeeders,
+    this.torrentSizeBytes,
   });
+
+  /// 0.2.40: is this stream a torrent (play-while-downloading or
+  /// local file)? True when the resolver marked it Torrent, or
+  /// when torrent identity rides along even under another label.
+  /// The player uses it to record the CW source, so a torrent
+  /// last-play resumes via torrent.
+  bool get isTorrent => source == 'Torrent' || torrentInfoHash != null;
 
   /// Best (highest-quality) playable URL.
   final String url;
@@ -41,6 +55,19 @@ class ResolvedStream {
   final List<StreamVariant> variants;
 
   final List<SubtitleInfo> subtitles;
+
+  /// Torrent identity (0.2.40): set when this stream came from a
+  /// torrent — the player records it with the Continue Watching
+  /// progress so a CW tap resumes through the same source
+  /// (torrent, not online). Null for online/debrid/offline
+  /// streams. Carried through quality-variant switches.
+  final String? torrentInfoHash;
+  final String? torrentMagnet;
+  final String? torrentUrl;
+  final String? torrentTitle;
+  final String? torrentSource;
+  final int? torrentSeeders;
+  final int? torrentSizeBytes;
 }
 
 class StreamVariant {

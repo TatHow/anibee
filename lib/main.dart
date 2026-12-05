@@ -36,6 +36,15 @@ void main() async {
   // claim 'downloaded' but no file was ever saved — tapping them
   // did nothing). Real records + files are untouched.
   await services.downloads.pruneStale(store);
+  // 0.2.40: streamed torrent files auto-delete on app close —
+  // the purge runs at launch (iOS can't guarantee kill-time
+  // code, so the files are gone by the next launch at the
+  // latest). Explicit Downloads are never touched.
+  try {
+    await services.torrents.purgeStreamCache(store);
+  } catch (_) {
+    // Purge is best-effort — never block launch.
+  }
   runApp(
     AniBeeApp(store: store, configService: configService, services: services),
   );

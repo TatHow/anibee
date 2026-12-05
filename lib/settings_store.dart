@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 import 'services/secure_store.dart';
+import 'services/torrent_search.dart';
 
 /// One real Continue Watching entry: the title, episode, saved
 /// position + duration, and enough anime metadata to rebuild the
@@ -30,6 +31,14 @@ class WatchEntry {
     this.genres = const <String>[],
     this.synopsis = '',
     this.seasonNumber,
+    this.source = 'online',
+    this.torrentInfoHash,
+    this.torrentMagnet,
+    this.torrentUrl,
+    this.torrentTitle,
+    this.torrentSource,
+    this.torrentSeeders,
+    this.torrentSizeBytes,
   });
 
   factory WatchEntry.fromJson(Map<String, dynamic> json) {
@@ -53,6 +62,14 @@ class WatchEntry {
       positionSeconds: (json['position'] as num?)?.toDouble() ?? 0,
       durationSeconds: (json['duration'] as num?)?.toDouble() ?? 0,
       updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
+      source: json['source'] as String? ?? 'online',
+      torrentInfoHash: json['torrentInfoHash'] as String?,
+      torrentMagnet: json['torrentMagnet'] as String?,
+      torrentUrl: json['torrentUrl'] as String?,
+      torrentTitle: json['torrentTitle'] as String?,
+      torrentSource: json['torrentSource'] as String?,
+      torrentSeeders: (json['torrentSeeders'] as num?)?.toInt(),
+      torrentSizeBytes: (json['torrentSizeBytes'] as num?)?.toInt(),
     );
   }
 
@@ -77,6 +94,41 @@ class WatchEntry {
   final double durationSeconds;
   final int updatedAt;
 
+  /// Which source the last play used (0.2.40): 'online' (default,
+  /// incl. all pre-0.2.40 entries) or 'torrent'. A Continue
+  /// Watching tap resumes through this source.
+  final String source;
+
+  /// Torrent identity for a 'torrent' entry — enough to re-attach
+  /// or re-add the torrent on resume. Null for online entries.
+  final String? torrentInfoHash;
+  final String? torrentMagnet;
+  final String? torrentUrl;
+  final String? torrentTitle;
+  final String? torrentSource;
+  final int? torrentSeeders;
+  final int? torrentSizeBytes;
+
+  /// Rebuild the torrent this entry was playing from, or null
+  /// when the entry is not a torrent entry (online, or legacy
+  /// with no identity stored).
+  TorrentResult? torrentResult() {
+    if (source != 'torrent') return null;
+    final String? hash = torrentInfoHash;
+    if (hash == null || hash.isEmpty) return null;
+    return TorrentResult(
+      source: torrentSource ?? 'Nyaa',
+      title: torrentTitle ?? title,
+      infoHash: hash,
+      magnet: torrentMagnet ?? 'magnet:?xt=urn:btih:$hash',
+      torrentUrl: torrentUrl,
+      seeders: torrentSeeders ?? 0,
+      leechers: 0,
+      downloads: 0,
+      sizeBytes: torrentSizeBytes ?? 0,
+    );
+  }
+
   double get progress {
     if (durationSeconds <= 0) return 0;
     return (positionSeconds / durationSeconds).clamp(0.0, 1.0);
@@ -92,6 +144,14 @@ class WatchEntry {
     double? positionSeconds,
     double? durationSeconds,
     int? updatedAt,
+    String? source,
+    String? torrentInfoHash,
+    String? torrentMagnet,
+    String? torrentUrl,
+    String? torrentTitle,
+    String? torrentSource,
+    int? torrentSeeders,
+    int? torrentSizeBytes,
   }) {
     return WatchEntry(
       key: key,
@@ -109,6 +169,14 @@ class WatchEntry {
       positionSeconds: positionSeconds ?? this.positionSeconds,
       durationSeconds: durationSeconds ?? this.durationSeconds,
       updatedAt: updatedAt ?? this.updatedAt,
+      source: source ?? this.source,
+      torrentInfoHash: torrentInfoHash ?? this.torrentInfoHash,
+      torrentMagnet: torrentMagnet ?? this.torrentMagnet,
+      torrentUrl: torrentUrl ?? this.torrentUrl,
+      torrentTitle: torrentTitle ?? this.torrentTitle,
+      torrentSource: torrentSource ?? this.torrentSource,
+      torrentSeeders: torrentSeeders ?? this.torrentSeeders,
+      torrentSizeBytes: torrentSizeBytes ?? this.torrentSizeBytes,
     );
   }
 
@@ -129,6 +197,14 @@ class WatchEntry {
       'position': positionSeconds,
       'duration': durationSeconds,
       'updatedAt': updatedAt,
+      'source': source,
+      'torrentInfoHash': torrentInfoHash,
+      'torrentMagnet': torrentMagnet,
+      'torrentUrl': torrentUrl,
+      'torrentTitle': torrentTitle,
+      'torrentSource': torrentSource,
+      'torrentSeeders': torrentSeeders,
+      'torrentSizeBytes': torrentSizeBytes,
     };
   }
 
@@ -381,6 +457,12 @@ class SettingsStore extends ChangeNotifier {
   /// Connected peers for torrent downloads (0.2.37).
   Map<String, int> downloadPeers = <String, int>{};
 
+  /// Last streamed-torrent cache purge (0.2.40): bytes freed +
+  /// when, shown in the Downloads storage summary. Persisted;
+  /// 0 bytes = never purged anything.
+  int lastStreamPurgeBytes = 0;
+  int lastStreamPurgeAt = 0;
+
   // --- Debrid (M2: keys in secure storage; verified with a real
   /// API call on save — "Connected" means the key actually works.)
   String? torboxApiKey;
@@ -547,6 +629,8 @@ class SettingsStore extends ChangeNotifier {
     downloadQuality = _prefs.getString('download_quality') ?? '1080p';
     wifiOnly = _prefs.getBool('wifi_only') ?? true;
     autoDeleteDownloads = _prefs.getBool('auto_delete_downloads') ?? true;
+    lastStreamPurgeBytes = _prefs.getInt('stream_purge_bytes') ?? 0;
+    lastStreamPurgeAt = _prefs.getInt('stream_purge_at') ?? 0;
     final String? downloadsJson = _prefs.getString('download_status');
     if (downloadsJson != null) {
       try {
@@ -877,11 +961,24 @@ class SettingsStore extends ChangeNotifier {
   /// periodically while playing). Upserts by canonical key, most
   /// recent first, capped at 20. This is what drives Continue
   /// Watching — never the mock catalogue.
+  ///
+  /// 0.2.40: [source] + torrent identity record HOW it was
+  /// played, so a Continue Watching tap resumes through the same
+  /// source (torrent re-attaches / re-adds, online resolves as
+  /// before). Callers that don't pass a source keep 'online'.
   Future<void> recordWatch({
     required Anime anime,
     required int episode,
     required double positionSeconds,
     required double durationSeconds,
+    String source = 'online',
+    String? torrentInfoHash,
+    String? torrentMagnet,
+    String? torrentUrl,
+    String? torrentTitle,
+    String? torrentSource,
+    int? torrentSeeders,
+    int? torrentSizeBytes,
   }) async {
     final String key = keyFor(anime);
     watchHistory.removeWhere((WatchEntry e) => e.key == key);
@@ -903,6 +1000,14 @@ class SettingsStore extends ChangeNotifier {
         positionSeconds: positionSeconds,
         durationSeconds: durationSeconds,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
+        source: source,
+        torrentInfoHash: torrentInfoHash,
+        torrentMagnet: torrentMagnet,
+        torrentUrl: torrentUrl,
+        torrentTitle: torrentTitle,
+        torrentSource: torrentSource,
+        torrentSeeders: torrentSeeders,
+        torrentSizeBytes: torrentSizeBytes,
       ),
     );
     if (watchHistory.length > 20) {
@@ -910,6 +1015,16 @@ class SettingsStore extends ChangeNotifier {
     }
     await _saveWatchHistory();
     notifyListeners();
+  }
+
+  /// The Continue Watching entry for [anime], if any (0.2.40:
+  /// Detail's autoPlay reads the recorded source from it).
+  WatchEntry? watchEntryFor(Anime anime) {
+    final String key = keyFor(anime);
+    for (final WatchEntry e in watchHistory) {
+      if (e.key == key) return e;
+    }
+    return null;
   }
 
   Future<void> _saveWatchHistory() async {
@@ -1258,8 +1373,18 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setDownloadStatus(String key, String status) async {
-    downloadStatus[key] = status;
+  /// Record a streamed-torrent cache purge (0.2.40): how many
+  /// bytes the last purge freed + when, for the Downloads
+  /// storage summary. Only called when bytes > 0.
+  Future<void> setLastStreamPurge(int bytes) async {
+    lastStreamPurgeBytes = bytes;
+    lastStreamPurgeAt = DateTime.now().millisecondsSinceEpoch;
+    await _prefs.setInt('stream_purge_bytes', bytes);
+    await _prefs.setInt('stream_purge_at', lastStreamPurgeAt);
+    notifyListeners();
+  }
+
+  Future<void> setDownloadStatus(String key, String status) async {    downloadStatus[key] = status;
     if (status == 'downloaded') {
       downloadProgress[key] = 1.0;
     }

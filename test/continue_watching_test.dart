@@ -1,4 +1,6 @@
 import 'package:anibee/models.dart';
+import 'package:anibee/services/miruro_resolver.dart';
+import 'package:anibee/services/torrent_search.dart';
 import 'package:anibee/settings_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -161,5 +163,135 @@ void main() {
 
     final SettingsStore reopened = await SettingsStore.load();
     expect(reopened.watchHistory, isEmpty);
+  });
+
+  group('source memory (0.2.40)', () {
+    test('recordWatch persists torrent source + identity, round-trips',
+        () async {
+      final Anime jjk = anime(id: 'jujutsu-kaisen', anilistId: 113415);
+      await store.recordWatch(
+        anime: jjk,
+        episode: 2,
+        positionSeconds: 500,
+        durationSeconds: 1400,
+        source: 'torrent',
+        torrentInfoHash: 'abc123',
+        torrentMagnet: 'magnet:?xt=urn:btih:abc123',
+        torrentUrl: 'https://nyaa.si/download/1.torrent',
+        torrentTitle: '[Erai] JJK - 02 [1080p]',
+        torrentSource: 'Nyaa',
+        torrentSeeders: 42,
+        torrentSizeBytes: 1500000000,
+      );
+      final WatchEntry entry = store.watchHistory.first;
+      expect(entry.source, 'torrent');
+      expect(entry.torrentInfoHash, 'abc123');
+      expect(entry.torrentMagnet, 'magnet:?xt=urn:btih:abc123');
+      expect(entry.torrentTitle, '[Erai] JJK - 02 [1080p]');
+      expect(entry.torrentSeeders, 42);
+
+      final SettingsStore reopened = await SettingsStore.load();
+      final WatchEntry? again = reopened.watchEntryFor(jjk);
+      expect(again, isNotNull);
+      expect(again!.source, 'torrent');
+      expect(again.torrentInfoHash, 'abc123');
+      final TorrentResult? result = again.torrentResult();
+      expect(result, isNotNull);
+      expect(result!.infoHash, 'abc123');
+      expect(result.magnet, 'magnet:?xt=urn:btih:abc123');
+      expect(result.torrentUrl, 'https://nyaa.si/download/1.torrent');
+      expect(result.title, '[Erai] JJK - 02 [1080p]');
+      expect(result.source, 'Nyaa');
+      expect(result.seeders, 42);
+      expect(result.sizeBytes, 1500000000);
+    });
+
+    test('online entries default to online and have no torrent result',
+        () async {
+      final Anime jjk = anime(id: 'jujutsu-kaisen', anilistId: 113415);
+      await store.recordWatch(
+        anime: jjk,
+        episode: 1,
+        positionSeconds: 100,
+        durationSeconds: 1400,
+      );
+      final WatchEntry entry = store.watchHistory.first;
+      expect(entry.source, 'online');
+      expect(entry.torrentResult(), isNull);
+      expect(store.watchEntryFor(jjk)?.source, 'online');
+    });
+
+    test('a later online recordWatch overwrites a torrent entry', () async {
+      final Anime jjk = anime(id: 'jujutsu-kaisen', anilistId: 113415);
+      await store.recordWatch(
+        anime: jjk,
+        episode: 1,
+        positionSeconds: 100,
+        durationSeconds: 1400,
+        source: 'torrent',
+        torrentInfoHash: 'abc123',
+      );
+      expect(store.watchHistory.first.source, 'torrent');
+      await store.recordWatch(
+        anime: jjk,
+        episode: 1,
+        positionSeconds: 200,
+        durationSeconds: 1400,
+      );
+      final WatchEntry entry = store.watchHistory.first;
+      expect(entry.source, 'online');
+      expect(entry.torrentInfoHash, isNull);
+      expect(entry.torrentResult(), isNull);
+    });
+
+    test('copyWith (markProgress path) preserves torrent identity', () async {
+      final Anime jjk = anime(id: 'jujutsu-kaisen', anilistId: 113415);
+      await store.recordWatch(
+        anime: jjk,
+        episode: 2,
+        positionSeconds: 500,
+        durationSeconds: 1400,
+        source: 'torrent',
+        torrentInfoHash: 'abc123',
+      );
+      await store.markProgress(jjk, 3);
+      final WatchEntry entry = store.watchHistory.first;
+      expect(entry.episode, 3);
+      expect(entry.source, 'torrent');
+      expect(entry.torrentInfoHash, 'abc123');
+      expect(entry.torrentResult(), isNotNull);
+    });
+
+    test('watchEntryFor returns null for an unwatched title', () async {
+      final Anime jjk = anime(id: 'jujutsu-kaisen', anilistId: 113415);
+      expect(store.watchEntryFor(jjk), isNull);
+    });
+
+    test('ResolvedStream.isTorrent drives the recorded source', () {
+      // What _recordWatchForCurrent uses: a Torrent-labelled stream
+      // records 'torrent'; an online stream records 'online'; a
+      // stream carrying an info-hash counts as torrent even under
+      // another label.
+      const ResolvedStream torrent = ResolvedStream(
+        url: 'file:///tmp/ep.mkv',
+        label: 'Torrent • Downloaded',
+        source: 'Torrent',
+        torrentInfoHash: 'abc123',
+      );
+      expect(torrent.isTorrent, isTrue);
+      const ResolvedStream withHash = ResolvedStream(
+        url: 'https://cdn.example/ep.m3u8',
+        label: 'Miruro 1080p',
+        source: 'Miruro',
+        torrentInfoHash: 'abc123',
+      );
+      expect(withHash.isTorrent, isTrue);
+      const ResolvedStream online = ResolvedStream(
+        url: 'https://cdn.example/ep.m3u8',
+        label: 'Miruro 1080p',
+        source: 'Miruro',
+      );
+      expect(online.isTorrent, isFalse);
+    });
   });
 }

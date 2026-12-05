@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import '../models.dart';
 import '../settings_store.dart';
 import 'torrent_search.dart';
 
@@ -103,6 +104,7 @@ class TorrentDownloadMeta {
     this.episodeNumber,
     this.animeId,
     this.anilistId,
+    this.seasonNumber,
   });
 
   final String animeTitle;
@@ -112,6 +114,10 @@ class TorrentDownloadMeta {
   final int? episodeNumber;
   final String? animeId;
   final int? anilistId;
+
+  /// Season the torrent was started from (0.2.40, for the
+  /// session-card scoping + resume). Null for movies / unknown.
+  final int? seasonNumber;
 }
 
 /// One active torrent session: the result, the video file being
@@ -126,6 +132,10 @@ class TorrentSession {
     required this.dirPath,
     required this.fileName,
     required this.fileSize,
+    this.animeId,
+    this.anilistId,
+    this.episodeNumber,
+    this.seasonNumber,
   }) : progress = ValueNotifier<TorrentProgress>(
          TorrentProgress(
            fraction: 0,
@@ -140,6 +150,40 @@ class TorrentSession {
 
   final TorrentResult result;
   final String dirPath;
+
+  /// Which anime/episode this session was started for (0.2.40):
+  /// the Detail torrent tab only shows this session's card when
+  /// it belongs to the anime (+ episode/season for series) on
+  /// screen — a Black Clover download must never appear on the
+  /// Your Name. page. Set by [_beginSession] from Detail; null
+  /// for sessions started before 0.2.40 (in-memory only, so a
+  /// restart always re-creates sessions with identity).
+  final String? animeId;
+  final int? anilistId;
+
+  /// Null for movies.
+  final int? episodeNumber;
+  final int? seasonNumber;
+
+  /// True when this session belongs to [anime] (+ [episode] for
+  /// series). Identity prefers anilistId, falls back to the
+  /// anime id string. A session with no identity recorded never
+  /// matches a Detail page (safe default). Season only blocks
+  /// when both sides know it (legacy records carry none).
+  bool belongsTo(Anime anime, {int? episode}) {
+    if (anilistId != null && anime.anilistId != null) {
+      if (anilistId != anime.anilistId) return false;
+    } else if (animeId != null) {
+      if (animeId != anime.id) return false;
+    } else {
+      return false;
+    }
+    if (episode != null && episodeNumber != episode) return false;
+    if (seasonNumber != null && anime.seasonNumber != null) {
+      if (seasonNumber != anime.seasonNumber) return false;
+    }
+    return true;
+  }
 
   /// Selected video file path relative to [dirPath] (the engine
   /// flattens single-file torrents; multi-file keeps the relative
@@ -440,6 +484,10 @@ class TorrentService {
   Future<TorrentSession> _beginSession(
     TorrentResult result, {
     void Function(String)? onStatus,
+    String? animeId,
+    int? anilistId,
+    int? episodeNumber,
+    int? seasonNumber,
   }) async {
     final TorrentSession? current = activeSession.value;
     if (current != null &&
@@ -532,6 +580,10 @@ class TorrentService {
       dirPath: dir.path,
       fileName: fileName,
       fileSize: fileSize,
+      animeId: animeId,
+      anilistId: anilistId,
+      episodeNumber: episodeNumber,
+      seasonNumber: seasonNumber,
     );
     // Seed progress from the persisted partial so a resumed
     // download shows its real % immediately, not 0.
@@ -566,10 +618,18 @@ class TorrentService {
   Future<TorrentSession> startStreaming(
     TorrentResult result, {
     void Function(String)? onStatus,
+    String? animeId,
+    int? anilistId,
+    int? episodeNumber,
+    int? seasonNumber,
   }) async {
     final TorrentSession session = await _beginSession(
       result,
       onStatus: onStatus,
+      animeId: animeId,
+      anilistId: anilistId,
+      episodeNumber: episodeNumber,
+      seasonNumber: seasonNumber,
     );
     session.downloadOnly = false;
     if (!session.isComplete) {
@@ -594,6 +654,10 @@ class TorrentService {
     final TorrentSession session = await _beginSession(
       result,
       onStatus: onStatus,
+      animeId: meta.animeId,
+      anilistId: meta.anilistId,
+      episodeNumber: meta.episodeNumber,
+      seasonNumber: meta.seasonNumber,
     );
     if (!wasActive) session.downloadOnly = true;
     await _registerDownload(session, meta, store);
@@ -830,6 +894,7 @@ class TorrentService {
       'anilistId': meta.anilistId,
       'episode': meta.episodeNumber ?? 0,
       'episodeTitle': result.title,
+      'season': meta.seasonNumber,
       'quality': result.qualityBadge,
       'localPath': session.filePath,
       'totalBytes': session.fileSize,
@@ -1060,6 +1125,7 @@ class TorrentService {
       episodeNumber: episode > 0 ? episode : null,
       animeId: record['animeId'] as String?,
       anilistId: (record['anilistId'] as num?)?.toInt(),
+      seasonNumber: (record['season'] as num?)?.toInt(),
     );
     try {
       await startDownload(result, meta: meta, store: store);
@@ -1178,6 +1244,78 @@ class TorrentService {
     final File f = File('${dir.path}/$fileName');
     if (!await f.exists()) return null;
     return f.uri.toString();
+  }
+
+  /// Delete streamed-only torrent files (0.2.40, user request:
+  /// "jab app close hoga tab wo automatic delete hojaye" +
+  /// "Stream wali delete ho, Download wali rahe").
+  ///
+  /// A torrent dir under `downloads/torrents/<infoHash>/` is a
+  /// streamed temp when it has NO Downloads store record — i.e.
+  /// it was only ever played (stream-while-downloading), never
+  /// saved with the Download button. Registered downloads
+  /// (downloading / paused / downloaded / failed — any record)
+  /// are always kept, whatever their status.
+  ///
+  /// iOS cannot guarantee code runs at kill time, so this runs on
+  /// app launch (main.dart) and best-effort when the app is
+  /// detached (AppShell) — the files are gone by the next launch
+  /// at the latest, which is what the user sees. Returns the
+  /// bytes freed; records it in the store (Downloads storage
+  /// summary) when > 0. Never throws.
+  Future<int> purgeStreamCache(SettingsStore store) async {
+    int freed = 0;
+    try {
+      final Directory base;
+      if (_baseDirOverride != null) {
+        base = Directory('${_baseDirOverride.path}/downloads/torrents');
+      } else {
+        final Directory docs = await getApplicationDocumentsDirectory();
+        base = Directory('${docs.path}/downloads/torrents');
+      }
+      if (!await base.exists()) return 0;
+      final String? activeHash =
+          activeSession.value?.result.infoHash.toLowerCase();
+      await for (final FileSystemEntity e in base.list()) {
+        if (e is! Directory) continue;
+        final String hash = e.path.split(Platform.pathSeparator).last;
+        if (activeHash != null && hash.toLowerCase() == activeHash) {
+          continue; // live session — never delete under the player
+        }
+        if (store.downloadRecordFor(storeKeyFor(hash)) != null) {
+          continue; // explicit Download — keep, any status
+        }
+        int bytes = 0;
+        try {
+          await for (final FileSystemEntity f in e.list(recursive: true)) {
+            if (f is File) {
+              try {
+                bytes += await f.length();
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
+        if (_enginePort != null) {
+          // Engine is up (detached path): drop the torrent there
+          // too. Never starts the engine just to purge.
+          await _enginePostQuiet('/torrents/$hash/remove', <String, dynamic>{
+            'deleteFiles': true,
+          });
+        }
+        try {
+          await e.delete(recursive: true);
+          freed += bytes;
+        } catch (_) {}
+      }
+    } catch (_) {
+      // Purge is best-effort — never break launch or teardown.
+    }
+    if (freed > 0) {
+      try {
+        await store.setLastStreamPurge(freed);
+      } catch (_) {}
+    }
+    return freed;
   }
 
   /// Delete a downloaded/partial torrent's files from disk.

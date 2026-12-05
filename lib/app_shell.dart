@@ -50,7 +50,7 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int _tab = 0;
 
   /// 0.2.38 scroll-shrink nav: true while the user is scrolling
@@ -143,12 +143,36 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 0.2.17: update check on cold start — fire-and-forget after
     // the first frame, never blocking launch. Any failure is
     // silent inside the service (offline / private repo).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_maybeShowUpdateDialog());
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// 0.2.40: streamed torrent files auto-delete on app close —
+  /// best-effort purge when the app is detached (iOS may kill
+  /// the process before this finishes; the launch purge in
+  /// main.dart is the guarantee). Explicit Downloads are never
+  /// touched — purgeStreamCache only deletes dirs with no
+  /// Downloads record.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached) {
+      unawaited(
+        widget.services.torrents
+            .purgeStreamCache(widget.store)
+            .catchError((_) => 0),
+      );
+    }
   }
 
   /// Show "A new version is available" once per cold start when a newer

@@ -125,9 +125,36 @@ class _DetailScreenState extends State<DetailScreen> {
         try {
           await _seasonsFuture?.timeout(const Duration(seconds: 8));
         } catch (_) {}
-        if (mounted && _episodes.isNotEmpty) _openFullPlayer();
+        if (mounted && _episodes.isNotEmpty) {
+          // 0.2.40: Continue Watching remembers the source — a
+          // torrent last-play resumes via torrent, not online.
+          if (!await _resumeFromContinueWatching()) _openFullPlayer();
+        }
       });
     }
+  }
+
+  /// 0.2.40: Continue Watching source memory (user: "continue
+  /// watching se jau toh torrent last play hein toh torrent se hi
+  /// chale"). When the stored entry says the last play was a
+  /// torrent, resume through it: `_playTorrent` re-attaches to
+  /// the running session, plays the local file when fully
+  /// downloaded, or re-adds the torrent (partial pieces resume)
+  /// and the player seeks to the saved position. Returns true
+  /// when the torrent path took over; false (online entry,
+  /// legacy entry, no identity) means the caller falls back to
+  /// the normal online resolve. A torrent that fails now shows
+  /// the usual error dialog, whose Retry plays online.
+  Future<bool> _resumeFromContinueWatching() async {
+    final WatchEntry? entry = _store.watchEntryFor(_anime);
+    final TorrentResult? result = entry?.torrentResult();
+    if (entry == null || result == null) return false;
+    final Episode initial = _episodes.firstWhere(
+      (Episode e) => e.number == entry.episode,
+      orElse: () => _episodes.first,
+    );
+    await _playTorrent(result, initial.number);
+    return true;
   }
 
   /// Fill in what the opener didn't know (0.2.13): airing titles
@@ -553,6 +580,13 @@ class _DetailScreenState extends State<DetailScreen> {
         url: local,
         label: 'Torrent • Downloaded',
         source: 'Torrent',
+        torrentInfoHash: result.infoHash,
+        torrentMagnet: result.magnet,
+        torrentUrl: result.torrentUrl,
+        torrentTitle: result.title,
+        torrentSource: result.source,
+        torrentSeeders: result.seeders,
+        torrentSizeBytes: result.sizeBytes,
       );
     } else {
       final TorrentSession? session = await _startTorrentWithDialog(
@@ -571,6 +605,13 @@ class _DetailScreenState extends State<DetailScreen> {
         url: url,
         label: 'Torrent ${result.qualityBadge} • ${result.title}',
         source: 'Torrent',
+        torrentInfoHash: result.infoHash,
+        torrentMagnet: result.magnet,
+        torrentUrl: result.torrentUrl,
+        torrentTitle: result.title,
+        torrentSource: result.source,
+        torrentSeeders: result.seeders,
+        torrentSizeBytes: result.sizeBytes,
       );
     }
     _torrentMode = true;
@@ -604,6 +645,7 @@ class _DetailScreenState extends State<DetailScreen> {
           episodeNumber: _anime.isMovie ? null : initial.number,
           animeId: _anime.id,
           anilistId: _anime.anilistId,
+          seasonNumber: _anime.seasonNumber,
         ),
         store: _store,
         onStatus: onStatus,
@@ -627,7 +669,14 @@ class _DetailScreenState extends State<DetailScreen> {
       result,
       episode,
       (void Function(String) onStatus) =>
-          _services.torrents.startStreaming(result, onStatus: onStatus),
+          _services.torrents.startStreaming(
+            result,
+            onStatus: onStatus,
+            animeId: _anime.id,
+            anilistId: _anime.anilistId,
+            episodeNumber: _anime.isMovie ? null : episode.number,
+            seasonNumber: _anime.seasonNumber,
+          ),
     );
   }
 
@@ -755,16 +804,34 @@ class _DetailScreenState extends State<DetailScreen> {
         url: local,
         label: 'Torrent • Downloaded',
         source: 'Torrent',
+        torrentInfoHash: result.infoHash,
+        torrentMagnet: result.magnet,
+        torrentUrl: result.torrentUrl,
+        torrentTitle: result.title,
+        torrentSource: result.source,
+        torrentSeeders: result.seeders,
+        torrentSizeBytes: result.sizeBytes,
       );
     }
     try {
       final TorrentSession session = await _services.torrents.startStreaming(
         result,
+        animeId: _anime.id,
+        anilistId: _anime.anilistId,
+        episodeNumber: _anime.isMovie ? null : episode.number,
+        seasonNumber: _anime.seasonNumber,
       );
       return ResolvedStream(
         url: _services.torrents.streamUrlFor(session),
         label: 'Torrent ${result.qualityBadge} • ${result.title}',
         source: 'Torrent',
+        torrentInfoHash: result.infoHash,
+        torrentMagnet: result.magnet,
+        torrentUrl: result.torrentUrl,
+        torrentTitle: result.title,
+        torrentSource: result.source,
+        torrentSeeders: result.seeders,
+        torrentSizeBytes: result.sizeBytes,
       );
     } on TorrentException {
       return null;
@@ -791,7 +858,6 @@ class _DetailScreenState extends State<DetailScreen> {
           currentDebrid: _selectedDebrid,
           onServerChanged: _onPlayerServerChanged,
           downloads: _services.downloads,
-          torrentService: _torrentMode ? _services.torrents : null,
           onResolveEpisode: (Episode episode) async {
             if (_torrentMode) return _resolveTorrentEpisode(episode);
             return _services.resolveEpisode(

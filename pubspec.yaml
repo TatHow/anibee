@@ -1,7 +1,7 @@
 name: anibee
 description: "aniBee — personal iOS anime app. Miruro-linked, AniList-powered."
 publish_to: 'none'
-version: 0.2.39+43
+version: 0.2.40+44
 
 environment:
   sdk: ^3.13.5

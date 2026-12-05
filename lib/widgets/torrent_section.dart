@@ -162,6 +162,11 @@ class _TorrentSectionState extends State<TorrentSection> {
     if (romaji != null && romaji.isNotEmpty && romaji != widget.anime.title) {
       titles.add(romaji);
     }
+    // 2.4.4: AniList synonyms last (old-anime release names);
+    // strict title matching keeps wrong anime out.
+    for (final String synonym in widget.anime.synonyms) {
+      if (!titles.contains(synonym)) titles.add(synonym);
+    }
     return titles;
   }
 

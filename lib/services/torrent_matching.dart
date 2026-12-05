@@ -80,45 +80,71 @@ class EpisodeMatch {
 
 /// Match a (normalized or raw) release title against [episode].
 /// Patterns, in priority order:
-///   1. `S23E07` / `S01E1162` (season must match [season] when both
+///   1. Ranges first — `S01E01-E12`, `S01E01~E12`, `- 01 ~ 13`,
+///      `- 01-13`, `EP01-12`, `(48-59)`, `(Episodes 3,4,5,12)` —
+///      a match inside the range, flagged as a batch. Ranges must
+///      win over the single-episode patterns inside them, or a
+///      pack reads as a single EP 1 release (SPY x FAMILY
+///      screenshot 2026-12-06: every result was a batch, none
+///      flagged, auto-pick streamed a 24 GiB pack).
+///   2. `S23E07` / `S01E1162` (season must match [season] when both
 ///      are known — a bare title search can never tell S2 from S1).
-///   2. `- 1158` / `- E1159` / `EP1159` / `E1160`.
-///   3. ` - 01 ` — the classic `[Group] Title - 01 [1080p]` form.
-///   4. Ranges `(48-59)` and episode lists `(Episodes 3,4,5,12)` —
-///      a match, flagged as a batch.
+///   3. `- 1158` / `- E1159` / `EP1159` / `E1160`, with old-format
+///      version suffixes (`- 01v2`).
 /// A title with an episode pattern that does NOT contain [episode]
-/// never matches (so EP 5 never stands in for EP 6).
+/// never matches (so EP 5 never stands in for EP 6). A `[BATCH]`
+/// tag flags any match as a batch.
 EpisodeMatch matchEpisode(String rawTitle, int episode, {int? season}) {
   final String t = normalizeTitle(rawTitle);
+  final bool batchTag = RegExp(r'\bbatch\b').hasMatch(t);
 
-  // 1. SxxEyy.
-  final RegExpMatch? se = RegExp(
-    r's(\d+)e(\d+)',
+  EpisodeMatch range(int lo, int hi) => EpisodeMatch(
+    matched: episode >= lo && episode <= hi,
+    isBatch: true,
+  );
+
+  // 1a. SxxEyy-Ezz / SxxEyy~Ezz range.
+  final RegExpMatch? seRange = RegExp(
+    r's(\d+)e(\d+)\s*[-~]\s*e(\d+)',
   ).firstMatch(t);
-  if (se != null) {
-    final int s = int.parse(se.group(1)!);
-    final int e = int.parse(se.group(2)!);
+  if (seRange != null) {
+    final int s = int.parse(seRange.group(1)!);
     if (season != null && s != season) {
-      return const EpisodeMatch(matched: false, isBatch: false);
+      return const EpisodeMatch(matched: false, isBatch: true);
     }
-    return EpisodeMatch(matched: e == episode, isBatch: false);
-  }
-
-  // 2. EP/E + number ("ep1159", "e1160", "ep 12", "episode 12").
-  final RegExpMatch? ep = RegExp(
-    r'(?:^|[\s\-(])e(?:p|pisode)?\s?(\d{1,4})(?=$|[\s\]\)\-.])',
-  ).firstMatch(t);
-  if (ep != null) {
-    return EpisodeMatch(
-      matched: int.parse(ep.group(1)!) == episode,
-      isBatch: false,
+    return range(
+      int.parse(seRange.group(2)!),
+      int.parse(seRange.group(3)!),
     );
   }
 
-  // 4 (before 3 — a range/list in parens must win over a stray
-  // "- 01" inside the same title, e.g. "(Episodes 3,4,5,12)").
-  // Episode lists nest parens ("(Episodes 3,4,5 (Fixed),12)"), so
-  // the list is collected with a depth-aware scan, not a regex
+  // 1b. "- 01 ~ 13" / "- 01-13" / "EP01-12" ranges. Every
+  // candidate is checked with a 1-char-advance scan (allMatches
+  // is non-overlapping): "Cour 2 - 01 ~ 13" first offers the
+  // invalid "2 - 01", which overlaps the real "01 ~ 13" range.
+  final RegExp rangeRe = RegExp(
+    r'[\s\-(]e?(?:p|pisode)?\s?(\d{1,4})\s*(?:~|-)\s*(?:e(?:p)?)?(\d{1,4})(?=$|[\s\]\)])',
+  );
+  final String scan = ' $t';
+  for (int i = 0; i < scan.length; i++) {
+    final Match? m = rangeRe.matchAsPrefix(scan, i);
+    if (m == null) continue;
+    // Date fragment ("2025-01-05" -> "01-05"): a dash boundary
+    // right after a digit is a date/codec fragment, not a range.
+    if (scan[i] == '-' && i > 0 && RegExp(r'\d').hasMatch(scan[i - 1])) {
+      continue;
+    }
+    final int lo = int.parse(m.group(1)!);
+    final int hi = int.parse(m.group(2)!);
+    // A range must ascend and stay episode-sized; "Season 2 - 01"
+    // (2 -> 1) and codec fragments are not episode ranges.
+    if (lo < hi && hi - lo <= 200 && lo <= 2000) {
+      return range(lo, hi);
+    }
+  }
+
+  // 1c. Episode lists nest parens ("(Episodes 3,4,5 (Fixed),12)"),
+  // so the list is collected with a depth-aware scan, not a regex
   // over the first paren group.
   final List<int>? epList = _episodeList(t);
   if (epList != null) {
@@ -128,33 +154,51 @@ EpisodeMatch matchEpisode(String rawTitle, int episode, {int? season}) {
   if (paren != null) {
     final String inner = paren.group(1)!;
     // Range "(48-59)".
-    final RegExpMatch? range = RegExp(
+    final RegExpMatch? parenRange = RegExp(
       r'(\d{1,4})\s*-\s*(\d{1,4})',
     ).firstMatch(inner);
-    if (range != null) {
-      final int lo = int.parse(range.group(1)!);
-      final int hi = int.parse(range.group(2)!);
-      if (lo <= hi) {
-        return EpisodeMatch(
-          matched: episode >= lo && episode <= hi,
-          isBatch: true,
-        );
-      }
+    if (parenRange != null) {
+      final int lo = int.parse(parenRange.group(1)!);
+      final int hi = int.parse(parenRange.group(2)!);
+      if (lo <= hi) return range(lo, hi);
     }
   }
 
-  // 3. "- NN" / "- NN [" — the classic single-episode form.
+  // 2. SxxEyy single (old-format v2 suffix allowed: S01E01v2).
+  final RegExpMatch? se = RegExp(r's(\d+)e(\d+)').firstMatch(t);
+  if (se != null) {
+    final int s = int.parse(se.group(1)!);
+    final int e = int.parse(se.group(2)!);
+    if (season != null && s != season) {
+      return EpisodeMatch(matched: false, isBatch: batchTag);
+    }
+    return EpisodeMatch(matched: e == episode, isBatch: batchTag);
+  }
+
+  // 3a. EP/E + number ("ep1159", "e1160", "ep 12", "episode 12",
+  // "ep01v2").
+  final RegExpMatch? ep = RegExp(
+    r'(?:^|[\s\-(])e(?:p|pisode)?\s?(\d{1,4})(?:v\d+)?(?=$|[\s\]\)\-.])',
+  ).firstMatch(t);
+  if (ep != null) {
+    return EpisodeMatch(
+      matched: int.parse(ep.group(1)!) == episode,
+      isBatch: batchTag,
+    );
+  }
+
+  // 3b. "- NN" / "- NN [" / "- NNv2" — the classic form.
   final RegExpMatch? dash = RegExp(
-    r'-\s*(\d{1,4})(?=$|[\s\]\)])',
+    r'-\s*(\d{1,4})(?:v\d+)?(?=$|[\s\]\)])',
   ).firstMatch(t);
   if (dash != null) {
     return EpisodeMatch(
       matched: int.parse(dash.group(1)!) == episode,
-      isBatch: false,
+      isBatch: batchTag,
     );
   }
 
-  return const EpisodeMatch(matched: false, isBatch: false);
+  return EpisodeMatch(matched: false, isBatch: batchTag);
 }
 
 /// Collect the episode numbers of a parenthesised "(Episodes
@@ -208,33 +252,249 @@ bool hasEpisodePattern(String normalizedTitle) {
   return false;
 }
 
-/// Match a release title against a movie. The normalized title must
-/// contain one of the [titleVariants] (English and Romaji from AniBee
-/// metadata — e.g. `Kimi no Na wa` and `Your Name`) as a whole-phrase
-/// match, and must NOT contain an episode pattern. [year] is a soft
-/// signal only: releases carry it inconsistently, so it never filters.
+/// Tokenize a title for strict matching: normalize (strip the
+/// release-group bracket, dots/underscores to spaces, lowercase),
+/// then split on every non-alphanumeric run. "DAN DA DAN" ->
+/// [dan, da, dan]; "Ingoku Danchi" -> [ingoku, danchi] — whole
+/// tokens only, so "dan" can never hide inside "danchi".
+List<String> titleTokens(String raw) {
+  return normalizeTitle(raw)
+      .split(RegExp(r'[^a-z0-9]+'))
+      .where((String t) => t.isNotEmpty)
+      .toList();
+}
+
+/// Strip a trailing season/part/year marker from variant tokens:
+/// "dan da dan season 2" -> [dan, da, dan], "dandadan 2nd season"
+/// -> [dandadan], "show part 2" -> [show], "hunter x hunter 2011"
+/// -> [hunter, x, hunter] (AniList disambiguates remakes by year;
+/// releases rarely carry it). AniList season entries carry the
+/// marker in the title; releases name the same season five
+/// different ways (S02E01, Season 2, 2nd Season, S2), so the
+/// marker must not be part of the required title sequence — the
+/// season itself is checked by [seasonMarkerAllows] + matchEpisode.
+List<String> _stripSeasonSuffix(List<String> tokens) {
+  final List<String> t = List<String>.of(tokens);
+  bool isOrdinal(String s) => RegExp(r'^\d+(st|nd|rd|th)$').hasMatch(s);
+  bool isNumber(String s) => RegExp(r'^\d+$').hasMatch(s);
+  // Trailing year ("... 2011") — only when a real title remains.
+  if (t.length >= 3 && RegExp(r'^(19|20)\d\d$').hasMatch(t.last)) {
+    t.removeLast();
+  }
+  // "... season 2" / "... part 2" / "... cour 2" / bare "... season".
+  if (t.length >= 3 &&
+      isNumber(t.last) &&
+      (t[t.length - 2] == 'season' ||
+          t[t.length - 2] == 'part' ||
+          t[t.length - 2] == 'cour')) {
+    t.removeRange(t.length - 2, t.length);
+  } else if (t.length >= 3 &&
+      (t.last == 'season' || t.last == 'part' || t.last == 'cour') &&
+      isOrdinal(t[t.length - 2])) {
+    // "... 2nd season".
+    t.removeRange(t.length - 2, t.length);
+  } else if (t.length >= 2 && t.last == 'season') {
+    t.removeLast();
+  }
+  return t;
+}
+
+/// Candidate token sequences for one title variant: the full title
+/// (season suffix stripped), the part before a colon subtitle
+/// ("Demon Slayer: Kimetsu no Yaiba" -> also [demon, slayer];
+/// "Frieren: Beyond Journey's End" -> also [frieren]), and the
+/// same without a leading "the". A candidate is only usable when
+/// it is distinctive: 2+ tokens, or one alphabetic token of 3+
+/// chars — a lone "86" or "k" would match half the index, and a
+/// wrong-anime result is worse than "no torrent found".
+List<List<String>> _titleCandidates(String variant) {
+  final List<List<String>> out = <List<String>>[];
+  void add(List<String> tokens) {
+    final List<String> t = _stripSeasonSuffix(tokens);
+    if (t.isEmpty) return;
+    final bool distinctive =
+        t.length >= 2 ||
+        (t.single.length >= 3 && RegExp(r'[a-z]').hasMatch(t.single));
+    if (!distinctive) return;
+    if (out.any((List<String> c) => c.join(' ') == t.join(' '))) return;
+    out.add(t);
+    if (t.length >= 3 && t.first == 'the') add(t.sublist(1));
+  }
+
+  add(titleTokens(variant));
+  final int colon = variant.indexOf(':');
+  if (colon > 0) add(titleTokens(variant.substring(0, colon)));
+  return out;
+}
+
+/// True when [needle] appears in [haystack] as a contiguous run of
+/// whole tokens.
+bool _containsTokenRun(List<String> haystack, List<String> needle) {
+  if (needle.isEmpty || needle.length > haystack.length) return false;
+  for (int i = 0; i + needle.length <= haystack.length; i++) {
+    bool same = true;
+    for (int j = 0; j < needle.length; j++) {
+      if (haystack[i + j] != needle[j]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return true;
+  }
+  return false;
+}
+
+/// True when the candidate tokens joined without spaces equal some
+/// contiguous run of release tokens joined the same way — the
+/// one-word vs spaced spelling split: variant [dan, da, dan] vs
+/// release token "dandadan", variant [dandadan] vs release tokens
+/// [dan, da, dan], [jojo, s, bizarre] vs [jojos, bizarre]. The
+/// joined form must be 6+ chars so short titles cannot collide
+/// ("dandadan" never appears inside "ingoku danchi deviants":
+/// no run of those tokens joins to it).
+bool _joinedRunMatch(List<String> releaseTokens, List<String> candidate) {
+  final String joined = candidate.join();
+  if (joined.length < 6) return false;
+  for (int i = 0; i < releaseTokens.length; i++) {
+    final StringBuffer run = StringBuffer();
+    for (int j = i; j < releaseTokens.length && j < i + 8; j++) {
+      run.write(releaseTokens[j]);
+      if (run.length == joined.length) {
+        if (run.toString() == joined) return true;
+        break;
+      }
+      if (run.length > joined.length) break;
+    }
+  }
+  return false;
+}
+
+/// Strict anime-title match for a torrent release (2.4.4). The
+/// release title must actually BE one of the [titleVariants]
+/// (English + Romaji): the variant's tokens as a contiguous
+/// whole-token run, or the joined one-word/spaced equivalent.
+///
+/// Why: the sources' own search is loose substring matching —
+/// query "DAN DA DAN 1" returns "Ingoku Danchi...", "The
+/// Dangerous Convenience Store", "WANDANCE", "DARK MOON" — and
+/// episode matching alone let every S01E01/S01E12 of any anime
+/// through, so the seeder sort promoted wrong anime above the
+/// right one and auto-pick played it (user screenshots
+/// 2026-12-06). Title first, episode second, always.
+bool matchesAnimeTitle(String rawTitle, List<String> titleVariants) {
+  final List<String> releaseTokens = titleTokens(rawTitle);
+  if (releaseTokens.isEmpty) return false;
+  for (final String variant in titleVariants) {
+    for (final List<String> candidate in _titleCandidates(variant)) {
+      if (_containsTokenRun(releaseTokens, candidate)) return true;
+      if (_joinedRunMatch(releaseTokens, candidate)) return true;
+    }
+  }
+  return false;
+}
+
+/// True when a release's explicit season markers allow [season].
+/// Markers: SxxEyy, "Season 2", "2nd Season", standalone "S2"
+/// token, and batch ranges/lists ("Seasons 1-2", "Season 1,2,3").
+/// No marker at all ("[SubsPlease] Frieren - 07") allows any
+/// season — bare-number releases carry no season signal. A marker
+/// for a DIFFERENT season rejects: "Dan Da Dan Season 2 - 01"
+/// must not answer a Season 1 EP 1 search (matchEpisode only
+/// season-checks the SxxEyy form).
+///
+/// Cour/part markers ("Cour 2", "Part 2", "2nd Cour") reject a
+/// Season 1 request (SPY x FAMILY screenshot 2026-12-06: Cour 2 /
+/// Part 2 batches offered for S1 EP 1) unless a title variant
+/// itself names that cour/part (the AniList "SPY x FAMILY Part 2"
+/// entry). For season 2+ they never reject — a Part 2 release is
+/// ambiguous between cour 2 of S1 and part 2 of S2, and the title
+/// + episode checks already passed.
+bool seasonMarkerAllows(
+  String rawTitle,
+  int? season, {
+  List<String> titleVariants = const <String>[],
+}) {
+  if (season == null) return true;
+  final String t = normalizeTitle(rawTitle);
+  if (season == 1) {
+    final Set<int> courParts = <int>{};
+    for (final RegExpMatch m in RegExp(
+      r'(?:cour|part)\s+(\d+)',
+    ).allMatches(t)) {
+      courParts.add(int.parse(m.group(1)!));
+    }
+    for (final RegExpMatch m in RegExp(
+      r'(\d+)(?:st|nd|rd|th)\s+(?:cour|part)',
+    ).allMatches(t)) {
+      courParts.add(int.parse(m.group(1)!));
+    }
+    for (final int n in courParts) {
+      if (n < 2) continue;
+      final bool variantNamesIt = titleVariants.any((String v) {
+        final String nv = normalizeTitle(v);
+        return RegExp('(?:cour|part)\\s+$n\\b').hasMatch(nv) ||
+            RegExp('\\b$n(?:st|nd|rd|th)\\s+(?:cour|part)').hasMatch(nv);
+      });
+      if (!variantNamesIt) return false;
+    }
+  }
+  final Set<int> markers = <int>{};
+  for (final RegExpMatch m in RegExp(r's(\d+)e\d+').allMatches(t)) {
+    markers.add(int.parse(m.group(1)!));
+  }
+  // "season 2", "seasons 1-2", "season 1,2,3 & movie". The dash
+  // range must be tight ("1-2"): "Season 2 - 01" has a spaced
+  // dash — that 01 is the episode, never a season marker.
+  for (final RegExpMatch m in RegExp(
+    r'seasons?\s+(\d+)((?:\s*[-,&]\s*\d+)*)',
+  ).allMatches(t)) {
+    final int first = int.parse(m.group(1)!);
+    final String rest = m.group(2) ?? '';
+    final RegExpMatch? range = RegExp(r'^-(\d+)$').firstMatch(rest);
+    if (range != null) {
+      final int hi = int.parse(range.group(1)!);
+      if (hi >= first && hi - first <= 20) {
+        for (int s = first; s <= hi; s++) {
+          markers.add(s);
+        }
+        continue;
+      }
+    }
+    markers.add(first);
+    // Comma/ampersand lists only ("1,2,3"); a spaced-dash tail
+    // is the episode separator and contributes nothing.
+    for (final String part in rest.split(RegExp(r'[,&]'))) {
+      final int? n = int.tryParse(part.trim());
+      if (n != null) markers.add(n);
+    }
+  }
+  // "2nd season" / "3rd season".
+  for (final RegExpMatch m in RegExp(
+    r'(\d+)(?:st|nd|rd|th)\s+season',
+  ).allMatches(t)) {
+    markers.add(int.parse(m.group(1)!));
+  }
+  // Standalone "S2" / "S3" token ("DAN DA DAN S2 - BD").
+  for (final String token in titleTokens(rawTitle)) {
+    final RegExpMatch? m = RegExp(r'^s(\d{1,2})$').firstMatch(token);
+    if (m != null) markers.add(int.parse(m.group(1)!));
+  }
+  return markers.isEmpty || markers.contains(season);
+}
+
+/// Match a release title against a movie. The title must strictly
+/// match one of the [titleVariants] (English and Romaji — e.g.
+/// `Kimi no Na wa` and `Your Name`) via [matchesAnimeTitle], and
+/// must NOT contain an episode pattern. [year] is a soft signal
+/// only: releases carry it inconsistently, so it never filters.
 /// Size is never a filter for movies.
 bool matchesMovie(
   String rawTitle,
   List<String> titleVariants, {
   int? year,
 }) {
-  final String t = normalizeTitle(rawTitle);
-  bool titleHit = false;
-  for (final String variant in titleVariants) {
-    final String v = normalizeTitle(variant);
-    if (v.isEmpty) continue;
-    // Whole-phrase containment with word boundaries on both ends
-    // ("your name" must not match "your name is...").
-    if (RegExp(
-      '(^|[^a-z0-9])${RegExp.escape(v)}([^a-z0-9]|\$)',
-    ).hasMatch(t)) {
-      titleHit = true;
-      break;
-    }
-  }
-  if (!titleHit) return false;
-  if (hasEpisodePattern(t)) return false;
+  if (!matchesAnimeTitle(rawTitle, titleVariants)) return false;
+  if (hasEpisodePattern(normalizeTitle(rawTitle))) return false;
   return true;
 }
 

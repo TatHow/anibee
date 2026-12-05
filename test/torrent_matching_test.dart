@@ -286,4 +286,306 @@ void main() {
       );
     });
   });
+
+  group('matchesAnimeTitle (2.4.4 wrong-anime bug)', () {
+    // User screenshots 2026-12-06: DAN DA DAN EP 1 / EP 12 / S2 EP 1
+    // torrent lists were ALL wrong anime — the sources match "dan"
+    // inside Danchi/Dangerous/WANDANCE and only the episode number
+    // was checked. Every title below must be rejected.
+    const List<String> danDaDan = <String>['DAN DA DAN', 'Dandadan'];
+    const List<String> wrong = <String>[
+      '[ToonsHub] Ingoku Danchi Deviants Apartment Complex S01E01 '
+          '1080p UNCENSORED ADN WEB-DL DUAL AAC2.0 H.264',
+      '[ToonsHub] The Dangerous Convenience Store S01E01 1080p',
+      '[DB] Boku no Kokoro no Yabai Yatsu | The Dangers in My '
+          'Heart (Season 1-2) [1080p][Batch]',
+      'The Gorilla Gods Go To Girl S01E12 1080p CR WEB-DL',
+      '[ToonsHub] WANDANCE S01E12 1080p DSNP WEB-DL',
+      "[Yameii] The Gorilla God's Go-To Girl - S01E12 [English Dub]",
+      '[Yameii] DARK MOON: THE BLOOD ALTAR - S01E12 v2 [English Dub]',
+      'DARK MOON THE BLOOD ALTAR S01E12 1080p',
+      '[Judas] Sket Dance (Seasons 1-2 + OVA) [1080p][Batch]',
+      '[Aeenald] Honzuki no Gekokujou (Seasons 1-2 + OVA) [1080p]',
+      '[ToonsHub] Ron Kamonohashis Forbidden Deductions S02E01 '
+          '2160p B-Global WEB-DL',
+      'Maou Gakuin no Futekigousha: Shijou Saikyou no Maou no '
+          'Shiso, Tensei shite Shison-tachi no Gakkou e S02E01',
+      '[Erai-raws] Juuou Mujin Dandivine - 09 [1080p]',
+    ];
+
+    test('every wrong-anime screenshot title is rejected', () {
+      for (final String title in wrong) {
+        expect(
+          matchesAnimeTitle(title, danDaDan),
+          isFalse,
+          reason: title,
+        );
+      }
+    });
+
+    test('real DAN DA DAN releases match (spaced + one-word)', () {
+      const List<String> right = <String>[
+        '[Yaichi_JK] [CR] DAN DA DAN S01E1 [1080p] [Multi Audio]',
+        '[ToonsHub] DAN DA DAN S01E12 1080p CR WEB-DL AAC2.0 H.264',
+        '[Judas] Dan Da Dan - S01E12 [1080p][HEVC x265 10bit]',
+        '[SubsPlease] Dandadan - 01 (1080p)',
+        '[EMBER] Dandadan S02E12 [1080p] [Dual Audio HEVC WEBRip]',
+        '[Erai-raws] Dan Da Dan Season 2 - 01 [1080p CR WEBRip]',
+        'DAN.DA.DAN.S02E12.2025.1080p.CR.WEBRip.10bits.x265',
+        '[DB] Dandadan 2nd Season | Dan Da Dan Season 2 [Batch]',
+      ];
+      for (final String title in right) {
+        expect(
+          matchesAnimeTitle(title, danDaDan),
+          isTrue,
+          reason: title,
+        );
+      }
+    });
+
+    test('season-suffixed variants match bare releases', () {
+      // AniList S2 entries: English "DAN DA DAN Season 2",
+      // Romaji "Dandadan 2nd Season".
+      const List<String> s2 = <String>[
+        'DAN DA DAN Season 2',
+        'Dandadan 2nd Season',
+      ];
+      expect(
+        matchesAnimeTitle('[Erai-raws] Dan Da Dan Season 2 - 01', s2),
+        isTrue,
+      );
+      expect(
+        matchesAnimeTitle('[EMBER] Dandadan S02E01 [1080p]', s2),
+        isTrue,
+      );
+      expect(
+        matchesAnimeTitle('[ToonsHub] WANDANCE S02E01 1080p', s2),
+        isFalse,
+      );
+    });
+
+    test('normal titles still match their torrents', () {
+      expect(
+        matchesAnimeTitle(
+          '[Judas] Jujutsu Kaisen - 1158 [1080p]',
+          <String>['Jujutsu Kaisen'],
+        ),
+        isTrue,
+      );
+      expect(
+        matchesAnimeTitle(
+          '[Erai-raws] Jujutsu Kaisen: Shimetsu Kaiyuu - Zenpen - 01',
+          <String>['Jujutsu Kaisen'],
+        ),
+        isTrue,
+      );
+      // Demon Slayer: English carries the romaji as a subtitle;
+      // releases use either half.
+      const List<String> demonSlayer = <String>[
+        'Demon Slayer: Kimetsu no Yaiba',
+        'Kimetsu no Yaiba',
+      ];
+      expect(
+        matchesAnimeTitle('[SubsPlease] Kimetsu no Yaiba - 01', demonSlayer),
+        isTrue,
+      );
+      expect(
+        matchesAnimeTitle('[Erai-raws] Demon Slayer - 01 [1080p]', demonSlayer),
+        isTrue,
+      );
+      expect(
+        matchesAnimeTitle('[G] Demon Lord, Retry! - 01 [1080p]', demonSlayer),
+        isFalse,
+      );
+      // Frieren: pre-colon candidate + romaji.
+      const List<String> frieren = <String>[
+        "Frieren: Beyond Journey's End",
+        'Sousou no Frieren',
+      ];
+      expect(
+        matchesAnimeTitle('[SubsPlease] Sousou no Frieren - 07', frieren),
+        isTrue,
+      );
+      expect(
+        matchesAnimeTitle('[SubsPlease] Frieren - 07 [1080p]', frieren),
+        isTrue,
+      );
+    });
+
+    test('joined spelling: JoJos vs JoJo\'s', () {
+      expect(
+        matchesAnimeTitle(
+          '[G] JoJos Bizarre Adventure - 01 [1080p]',
+          <String>["JoJo's Bizarre Adventure"],
+        ),
+        isTrue,
+      );
+    });
+
+    test('indistinctive variants never match', () {
+      // A lone numeric/letter title would match half the index.
+      expect(matchesAnimeTitle('[G] 86 - 01 [1080p]', <String>['86']), isFalse);
+      expect(matchesAnimeTitle('[G] K - 01 [1080p]', <String>['K']), isFalse);
+      expect(
+        matchesAnimeTitle(
+          '[Erai-raws] 86 Eighty Six - 01 [1080p]',
+          <String>['86 EIGHTY-SIX'],
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('seasonMarkerAllows (2.4.4)', () {
+    test('SxxEyy marker must equal the season', () {
+      expect(seasonMarkerAllows('[G] DAN DA DAN S02E01', 1), isFalse);
+      expect(seasonMarkerAllows('[G] DAN DA DAN S02E01', 2), isTrue);
+      expect(seasonMarkerAllows('[G] DAN DA DAN S01E12', 1), isTrue);
+    });
+
+    test('"Season N" / "Nth Season" / standalone SN markers', () {
+      expect(
+        seasonMarkerAllows('[Erai-raws] Dan Da Dan Season 2 - 01', 1),
+        isFalse,
+      );
+      expect(
+        seasonMarkerAllows('[Erai-raws] Dan Da Dan Season 2 - 01', 2),
+        isTrue,
+      );
+      expect(seasonMarkerAllows('[DB] Dandadan 2nd Season [Batch]', 2), isTrue);
+      expect(seasonMarkerAllows('[DB] Dandadan 2nd Season [Batch]', 1), isFalse);
+      expect(seasonMarkerAllows('[Salieri] DAN DA DAN S2 - BD', 2), isTrue);
+      expect(seasonMarkerAllows('[Salieri] DAN DA DAN S2 - BD', 1), isFalse);
+      expect(
+        seasonMarkerAllows('[Feibanyama] JUJUTSU KAISEN S3 - 01', 3),
+        isTrue,
+      );
+    });
+
+    test('batch season ranges/lists allow contained seasons', () {
+      expect(
+        seasonMarkerAllows('[Judas] Sket Dance (Seasons 1-2 + OVA)', 1),
+        isTrue,
+      );
+      expect(
+        seasonMarkerAllows('[Judas] Sket Dance (Seasons 1-2 + OVA)', 2),
+        isTrue,
+      );
+      expect(
+        seasonMarkerAllows(
+          '[Anime Time] Jujutsu Kaisen (Season 1,2,3 & Movie) [Batch]',
+          2,
+        ),
+        isTrue,
+      );
+      expect(
+        seasonMarkerAllows(
+          '[Anime Time] Jujutsu Kaisen (Season 1,2,3 & Movie) [Batch]',
+          4,
+        ),
+        isFalse,
+      );
+    });
+
+    test('no marker allows any season; null season always allows', () {
+      expect(seasonMarkerAllows('[SubsPlease] Frieren - 07', 1), isTrue);
+      expect(
+        seasonMarkerAllows(
+          '[Erai-raws] Jujutsu Kaisen: Shimetsu Kaiyuu - Zenpen - 01',
+          3,
+        ),
+        isTrue,
+      );
+      expect(seasonMarkerAllows('[G] DAN DA DAN S02E01', null), isTrue);
+    });
+
+    test('cour/part 2 rejected for S1, allowed when variant names it', () {
+      const String cour2 =
+          '[Erai-raws] Spy x Family Cour 2 - 01 ~ 13 [1080p]';
+      const String part2 =
+          '[Erai-raws] Spy x Family Part 2 - 01 ~ 13 (v2) [1080p][BATCH]';
+      const String part1 =
+          '[ABdex] Spy x Family S01E01-E12 | Part 1 (BD 1080p)';
+      expect(
+        seasonMarkerAllows(cour2, 1, titleVariants: <String>['SPY x FAMILY']),
+        isFalse,
+      );
+      expect(
+        seasonMarkerAllows(part2, 1, titleVariants: <String>['SPY x FAMILY']),
+        isFalse,
+      );
+      expect(
+        seasonMarkerAllows(part1, 1, titleVariants: <String>['SPY x FAMILY']),
+        isTrue,
+      );
+      // The AniList Part 2 entry itself may take Part 2 releases.
+      expect(
+        seasonMarkerAllows(
+          part2,
+          1,
+          titleVariants: <String>['SPY x FAMILY Part 2'],
+        ),
+        isTrue,
+      );
+      expect(
+        seasonMarkerAllows(cour2, 2, titleVariants: <String>['SPY x FAMILY']),
+        isTrue,
+      );
+    });
+  });
+
+  group('matchEpisode batch ranges (2.4.4 SPY x FAMILY bug)', () {
+    test('S01E01-E12 pack is a batch, not a single EP 1', () {
+      final EpisodeMatch m = matchEpisode(
+        '[ABdex] Spy x Family S01E01-E12 | Part 1 (BD 1080p)',
+        1,
+        season: 1,
+      );
+      expect(m.matched, isTrue);
+      expect(m.isBatch, isTrue);
+      expect(
+        matchEpisode('[ABdex] Spy x Family S01E01-E12 | Part 1', 12).matched,
+        isTrue,
+      );
+      expect(
+        matchEpisode('[ABdex] Spy x Family S01E01-E12 | Part 1', 13).matched,
+        isFalse,
+      );
+    });
+
+    test('"- 01 ~ 13" tilde range is a batch (Cour 2 form)', () {
+      final EpisodeMatch m = matchEpisode(
+        '[Erai-raws] Spy x Family Cour 2 - 01 ~ 13 [1080p]',
+        5,
+      );
+      expect(m.matched, isTrue);
+      expect(m.isBatch, isTrue);
+      expect(
+        matchEpisode('[SubsPlease] Dandadan - 01 ~ 12 (1080p)', 1).isBatch,
+        isTrue,
+      );
+    });
+
+    test('"Season 2 - 01" is a single episode, not a range', () {
+      final EpisodeMatch m = matchEpisode(
+        '[Erai-raws] Dan Da Dan Season 2 - 01 [1080p]',
+        1,
+      );
+      expect(m.matched, isTrue);
+      expect(m.isBatch, isFalse);
+    });
+
+    test('[BATCH] tag flags a batch', () {
+      expect(
+        matchEpisode('[G] Show - 01 [1080p][BATCH]', 1).isBatch,
+        isTrue,
+      );
+    });
+
+    test('old-format version suffix "- 01v2" matches', () {
+      expect(matchEpisode('[Group] Old Show - 01v2 [XviD]', 1).matched, isTrue);
+      expect(matchEpisode('[Group] Old Show EP01v2', 1).matched, isTrue);
+      expect(matchEpisode('[Group] Old Show S01E01v2', 1).matched, isTrue);
+    });
+  });
 }

@@ -236,12 +236,14 @@ void main() {
         titles: <String>['Your Name.', 'Kimi no Na wa'],
         year: 2016,
       );
-      // 4K first even with fewer seeders; the "- 01" release (999
-      // seeders) must NOT appear for a movie.
+      // Highest seeders first for movies (2.4.4 user rule: "movie
+      // pe sabse jyada seeder"); the "- 01" release (999 seeders)
+      // must NOT appear for a movie.
       expect(outcome.results.length, 2);
-      expect(outcome.results.first.quality, TorrentQuality.q2160);
-      expect(outcome.results.first.seeders, 120);
-      expect(outcome.results.last.seeders, 300);
+      expect(outcome.results.first.seeders, 300);
+      expect(outcome.results.first.quality, TorrentQuality.q1080);
+      expect(outcome.results.last.seeders, 120);
+      expect(outcome.results.last.quality, TorrentQuality.q2160);
     });
 
     test('all sources down reports errors, returns empty', () async {
@@ -260,7 +262,9 @@ void main() {
   });
 
   group('sort order (real TorrentSearchService.sortResults)', () {
-    test('quality first, then batch, then seeders', () {
+    test('episodes: singles above batches, then quality, then seeders', () {
+      // 2.4.4 user rule: correctness beats seeders — a batch is
+      // fallback only, however many seeders it has.
       final List<TorrentResult> sorted = TorrentSearchService.sortResults(
         <TorrentResult>[
           result(title: '[G] T - 01 [1080p]', seeders: 500),
@@ -273,14 +277,42 @@ void main() {
         ],
         false,
       );
-      expect(sorted[0].title, contains('2160p'));
+      // All singles first (1080p, 2160p, 720p — episodes prefer
+      // 1080p for smooth playback, 2.4.4 freeze fix), then
+      // batches (same quality preference inside the class).
+      expect(sorted[0].title, contains('1080p'));
+      expect(sorted[0].seeders, 500);
       expect(sorted[0].isBatch, isFalse);
-      expect(sorted[1].isBatch, isTrue);
       expect(sorted[1].title, contains('2160p'));
-      expect(sorted[2].title, contains('1080p'));
-      expect(sorted[2].seeders, 500);
+      expect(sorted[1].isBatch, isFalse);
+      expect(sorted[2].title, contains('720p'));
+      expect(sorted[2].isBatch, isFalse);
+      expect(sorted[3].isBatch, isTrue);
       expect(sorted[3].title, contains('1080p'));
-      expect(sorted[4].title, contains('720p'));
+      expect(sorted[4].isBatch, isTrue);
+      expect(sorted[4].title, contains('2160p'));
+    });
+
+    test('movies: highest seeders first (2.4.4 user rule)', () {
+      final List<TorrentResult> sorted = TorrentSearchService.sortResults(
+        <TorrentResult>[
+          result(title: '[G] Movie [2160p]', seeders: 100),
+          result(title: '[G] Movie [720p]', seeders: 900),
+          result(title: '[G] Movie [1080p]', seeders: 300),
+          result(
+            title: '[H] Movie Trilogy [2160p]',
+            seeders: 5000,
+            isBatch: true,
+          ),
+        ],
+        false,
+        isMovie: true,
+      );
+      expect(sorted[0].seeders, 900);
+      expect(sorted[1].seeders, 300);
+      expect(sorted[2].seeders, 100);
+      // A pack never tops a single movie release.
+      expect(sorted[3].isBatch, isTrue);
     });
 
     test('0-seeders hidden by default, shown with the toggle', () async {
@@ -371,8 +403,9 @@ void main() {
 ]''';
 
     test('parses rows with seeders, size, hash and magnet', () {
-      final List<TorrentResult> results =
-          TorrentSearchService.parseAniDexJson(anidexJson);
+      final List<TorrentResult> results = TorrentSearchService.parseAniDexJson(
+        anidexJson,
+      );
       expect(results.length, 2);
       final TorrentResult first = results.first;
       expect(first.source, 'AniDex');
@@ -381,10 +414,7 @@ void main() {
       expect(first.leechers, 3);
       expect(first.downloads, 800);
       expect(first.sizeBytes, 1476395008);
-      expect(
-        first.infoHash,
-        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-      );
+      expect(first.infoHash, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
       expect(first.magnet, contains('&tr='));
       expect(first.pubDate, isNotNull);
       // Numbers as strings parse too.
@@ -393,12 +423,11 @@ void main() {
     });
 
     test('row with no hash and no magnet is skipped', () {
-      final List<TorrentResult> results =
-          TorrentSearchService.parseAniDexJson(anidexJson);
+      final List<TorrentResult> results = TorrentSearchService.parseAniDexJson(
+        anidexJson,
+      );
       expect(
-        results.where(
-          (TorrentResult r) => r.title.contains('No Hash'),
-        ),
+        results.where((TorrentResult r) => r.title.contains('No Hash')),
         isEmpty,
       );
     });
@@ -423,8 +452,7 @@ void main() {
    "created": "2026-11-30 17:25:50"}
 ]''';
 
-    test('Nyaa down + AnimeTosho 404 still returns AniDex results',
-        () async {
+    test('Nyaa down + AnimeTosho 404 still returns AniDex results', () async {
       final TorrentSearchService s = TorrentSearchService(
         client: MockClient((http.Request req) async {
           if (req.url.host == 'nyaa.si') {
@@ -469,26 +497,25 @@ void main() {
       expect(sorted[2].seeders, 2);
     });
 
-    test('healthy 4K still beats healthy 1080p', () {
+    test('episodes prefer 1080p over 2160p (2.4.4 freeze fix)', () {
+      // JJK S03E12 2160p froze at 2-3s on the phone (audio kept
+      // playing) — episodes rank smooth 1080p first; 2160p is
+      // still listed right below.
       final List<TorrentResult> sorted = TorrentSearchService.sortResults(
         <TorrentResult>[
-          result(title: '[G] T - 01 [1080p]', seeders: 500),
-          result(title: '[G] T - 01 [2160p]', seeders: 3),
+          result(title: '[G] T - 01 [2160p]', seeders: 500),
+          result(title: '[G] T - 01 [1080p]', seeders: 3),
         ],
         false,
       );
-      expect(sorted[0].title, contains('2160p'));
-      expect(sorted[1].title, contains('1080p'));
+      expect(sorted[0].title, contains('1080p'));
+      expect(sorted[1].title, contains('2160p'));
     });
 
     test('same torrent on AniDex + Nyaa dedups to the Nyaa entry', () {
       final List<TorrentResult> sorted = TorrentSearchService.sortResults(
         <TorrentResult>[
-          result(
-            title: '[G] T - 01 [1080p]',
-            seeders: 10,
-            source: 'AniDex',
-          ),
+          result(title: '[G] T - 01 [1080p]', seeders: 10, source: 'AniDex'),
           result(
             title: '[G] T - 01 [1080p]',
             seeders: 10,
@@ -506,12 +533,13 @@ void main() {
 
   group('2.4.2 torrent next-episode auto-pick', () {
     test('picks the highest-seeder result at the same quality', () {
-      final List<TorrentResult> picks =
-          TorrentSearchService.autoPickCandidates(<TorrentResult>[
-            result(title: '[A] Show - 02 [1080p]', seeders: 12),
-            result(title: '[B] Show - 02 [1080p]', seeders: 340),
-            result(title: '[C] Show - 02 [1080p]', seeders: 45),
-          ]);
+      final List<TorrentResult> picks = TorrentSearchService.autoPickCandidates(
+        <TorrentResult>[
+          result(title: '[A] Show - 02 [1080p]', seeders: 12),
+          result(title: '[B] Show - 02 [1080p]', seeders: 340),
+          result(title: '[C] Show - 02 [1080p]', seeders: 45),
+        ],
+      );
       expect(picks.first.title, contains('[B]'));
       expect(picks.first.seeders, 340);
       // Fallback candidates follow in seeder order.
@@ -519,14 +547,15 @@ void main() {
       expect(picks[2].seeders, 12);
     });
 
-    test('2160p first within healthy seeders, thin 4K below healthy', () {
-      final List<TorrentResult> picks =
-          TorrentSearchService.autoPickCandidates(<TorrentResult>[
-            result(title: '[A] Show - 02 [1080p]', seeders: 900),
-            result(title: '[B] Show - 02 [2160p]', seeders: 20),
-            result(title: '[C] Show - 02 [2160p]', seeders: 2),
-          ]);
-      expect(picks.first.title, contains('[B]'));
+    test('1080p auto-picks first, thin 4K below healthy (2.4.4)', () {
+      final List<TorrentResult> picks = TorrentSearchService.autoPickCandidates(
+        <TorrentResult>[
+          result(title: '[A] Show - 02 [1080p]', seeders: 900),
+          result(title: '[B] Show - 02 [2160p]', seeders: 20),
+          result(title: '[C] Show - 02 [2160p]', seeders: 2),
+        ],
+      );
+      expect(picks.first.title, contains('[A]'));
       expect(picks.last.title, contains('[C]'));
     });
 
@@ -544,13 +573,292 @@ void main() {
     });
 
     test('candidates are capped for the fallback chain', () {
-      final List<TorrentResult> picks =
-          TorrentSearchService.autoPickCandidates(<TorrentResult>[
-            for (int i = 0; i < 6; i++)
-              result(title: '[G$i] Show - 02 [1080p]', seeders: 100 - i),
-          ]);
+      final List<TorrentResult> picks = TorrentSearchService.autoPickCandidates(
+        <TorrentResult>[
+          for (int i = 0; i < 6; i++)
+            result(title: '[G$i] Show - 02 [1080p]', seeders: 100 - i),
+        ],
+      );
       expect(picks.length, 3);
       expect(picks.first.seeders, 100);
+    });
+
+    test('with titles, auto-pick never selects a wrong anime (2.4.4)', () {
+      // DAN DA DAN EP 1 screenshot: the wrong anime had 41 seeders,
+      // the right one 5 — auto-pick played the wrong anime.
+      final List<TorrentResult> picks = TorrentSearchService.autoPickCandidates(
+        <TorrentResult>[
+          result(
+            title:
+                '[ToonsHub] Ingoku Danchi Deviants Apartment '
+                'Complex S01E01 1080p',
+            seeders: 41,
+          ),
+          result(
+            title: '[ToonsHub] The Dangerous Convenience Store S01E01',
+            seeders: 23,
+          ),
+          result(
+            title: '[Yaichi_JK] [CR] DAN DA DAN S01E1 [1080p]',
+            seeders: 5,
+          ),
+        ],
+        titles: <String>['DAN DA DAN', 'Dandadan'],
+      );
+      expect(picks.length, 1);
+      expect(picks.first.title, contains('DAN DA DAN'));
+      expect(picks.first.seeders, 5);
+      // No title match at all -> empty, never a wrong anime.
+      expect(
+        TorrentSearchService.autoPickCandidates(
+          <TorrentResult>[
+            result(title: '[ToonsHub] WANDANCE S01E12 1080p', seeders: 89),
+          ],
+          titles: <String>['DAN DA DAN', 'Dandadan'],
+        ),
+        isEmpty,
+      );
+    });
+  });
+
+  group('2.4.4 strict title matching (wrong-anime bug)', () {
+    String nyaaXmlOf(List<(String, int)> items) {
+      final StringBuffer b = StringBuffer(
+        '<rss version="2.0" xmlns:nyaa="https://nyaa.si/xmlns/nyaa">'
+        '<channel>',
+      );
+      for (int i = 0; i < items.length; i++) {
+        final String hash = i.toRadixString(16).padLeft(40, '0');
+        b.write(
+          '<item><title>${items[i].$1}</title>'
+          '<link>https://nyaa.si/download/${1000 + i}.torrent</link>'
+          '<nyaa:seeders>${items[i].$2}</nyaa:seeders>'
+          '<nyaa:leechers>0</nyaa:leechers>'
+          '<nyaa:downloads>10</nyaa:downloads>'
+          '<nyaa:infoHash>$hash</nyaa:infoHash>'
+          '<nyaa:size>1.0 GiB</nyaa:size></item>',
+        );
+      }
+      b.write('</channel></rss>');
+      return b.toString();
+    }
+
+    TorrentSearchService serviceServing(
+      String xml, {
+      List<String>? seenQueries,
+    }) {
+      return TorrentSearchService(
+        client: MockClient((http.Request req) async {
+          seenQueries?.add(req.url.queryParameters['q'] ?? '');
+          if (req.url.host == 'nyaa.si') return http.Response(xml, 200);
+          return http.Response('not found', 404);
+        }),
+      );
+    }
+
+    test('DAN DA DAN EP 1 keeps only DAN DA DAN torrents', () async {
+      final List<String> queries = <String>[];
+      final TorrentSearchService s = serviceServing(
+        nyaaXmlOf(<(String, int)>[
+          (
+            '[ToonsHub] Ingoku Danchi Deviants Apartment Complex '
+                'S01E01 1080p UNCENSORED',
+            41,
+          ),
+          ('[ToonsHub] The Dangerous Convenience Store S01E01 1080p', 23),
+          ('[Yaichi_JK] [CR] DAN DA DAN S01E1 [1080p] [Multi Audio]', 5),
+          (
+            '[DB] Boku no Kokoro no Yabai Yatsu | The Dangers in My '
+                'Heart (Season 1-2) [1080p][Batch]',
+            28,
+          ),
+        ]),
+        seenQueries: queries,
+      );
+      final TorrentSearchOutcome outcome = await s.searchEpisode(
+        titles: <String>['DAN DA DAN', 'Dandadan'],
+        episode: 1,
+        season: 1,
+      );
+      expect(outcome.results.length, 1);
+      expect(outcome.results.first.title, contains('DAN DA DAN'));
+      expect(outcome.results.first.seeders, 5);
+      // Quoted-phrase query went out (anti-junk on the source side).
+      expect(queries, contains('"DAN DA DAN" S01E01'));
+    });
+
+    test('DAN DA DAN EP 12 with only wrong anime -> no torrent', () async {
+      final TorrentSearchService s = serviceServing(
+        nyaaXmlOf(<(String, int)>[
+          ('The Gorilla Gods Go To Girl S01E12 1080p CR WEB-DL', 102),
+          ('[ToonsHub] WANDANCE S01E12 1080p DSNP WEB-DL', 89),
+          ('[Yameii] DARK MOON: THE BLOOD ALTAR - S01E12 v2', 53),
+        ]),
+      );
+      final TorrentSearchOutcome outcome = await s.searchEpisode(
+        titles: <String>['DAN DA DAN', 'Dandadan'],
+        episode: 12,
+        season: 1,
+      );
+      // "No torrent found" — never wrong anime.
+      expect(outcome.results, isEmpty);
+    });
+
+    test('DAN DA DAN S2 EP 1: strict title + season match', () async {
+      final TorrentSearchService s = serviceServing(
+        nyaaXmlOf(<(String, int)>[
+          (
+            '[DB] Boku no Kokoro no Yabai Yatsu | The Dangers in My '
+                'Heart (Season 1-2) [1080p][Batch]',
+            28,
+          ),
+          ('[Judas] Sket Dance (Seasons 1-2 + OVA) [1080p][Batch]', 18),
+          (
+            '[ToonsHub] Ron Kamonohashis Forbidden Deductions '
+                'S02E01 2160p',
+            1,
+          ),
+          // Right anime, wrong season — must not answer S2 EP 1.
+          ('[ToonsHub] DAN DA DAN S01E01 1080p CR WEB-DL', 500),
+          ('[Erai-raws] Dan Da Dan Season 2 - 01 [1080p CR WEBRip]', 60),
+          ('[EMBER] Dandadan S02E01 [1080p] [Dual Audio]', 45),
+        ]),
+      );
+      final TorrentSearchOutcome outcome = await s.searchEpisode(
+        titles: <String>['DAN DA DAN Season 2', 'Dandadan 2nd Season'],
+        episode: 1,
+        season: 2,
+      );
+      expect(
+        outcome.results.map((TorrentResult r) => r.title).toList(),
+        everyElement(anyOf(contains('Dan Da Dan'), contains('Dandadan'))),
+      );
+      expect(outcome.results.length, 2);
+      expect(
+        outcome.results.any((TorrentResult r) => r.title.contains('S01E01')),
+        isFalse,
+      );
+    });
+
+    test('base titles strip colon subtitle + season suffix', () {
+      expect(
+        TorrentSearchService.baseTitlesForQuery(<String>[
+          'JUJUTSU KAISEN Season 3: The Culling Game Part 1',
+          'Jujutsu Kaisen: Shimetsu Kaiyuu - Zenpen',
+          'DAN DA DAN Season 2',
+          'Hunter x Hunter (2011)',
+        ]),
+        <String>['JUJUTSU KAISEN', 'DAN DA DAN', 'Hunter x Hunter'],
+      );
+    });
+
+    test('JJK S3 EP 1: many correct torrents via base query', () async {
+      // User 2026-12-06: JJK S3 EP 1 showed almost no sources.
+      // AniList full title matches nothing on Nyaa (verified
+      // live); releases are "Jujutsu Kaisen S03E01" — the base
+      // query must fetch them, strict filter keeps them all.
+      final List<String> queries = <String>[];
+      final TorrentSearchService s = serviceServing(
+        nyaaXmlOf(<(String, int)>[
+          ('[Subeteka] Jujutsu Kaisen - S03E01 [1080p WEB DUAL]', 300),
+          ('JUJUTSU KAISEN S03E01 Execution 1080p CR WEB-DL', 250),
+          ('[EMBER] Jujutsu Kaisen S03E01 [1080p] [Dual Audio]', 180),
+          ('[Anime Time] Jujutsu Kaisen - S03E01 [1080p][HEVC]', 120),
+          ('[Feibanyama] JUJUTSU KAISEN S03E12 [2160p]', 90),
+          ('[ToonsHub] Jujutsu Kaisen S02E01 1080p', 400),
+        ]),
+        seenQueries: queries,
+      );
+      final TorrentSearchOutcome outcome = await s.searchEpisode(
+        titles: <String>[
+          'JUJUTSU KAISEN Season 3: The Culling Game Part 1',
+          'Jujutsu Kaisen: Shimetsu Kaiyuu - Zenpen',
+        ],
+        episode: 1,
+        season: 3,
+      );
+      expect(queries, contains('"JUJUTSU KAISEN" S03E01'));
+      expect(outcome.results.length, 4);
+      expect(
+        outcome.results.map((TorrentResult r) => r.title).toList(),
+        everyElement(contains('S03E01')),
+      );
+    });
+
+    test('SPY x FAMILY EP 1: singles first, cour 2 rejected', () async {
+      // Screenshot 2026-12-06: every result was a batch and
+      // auto-pick streamed a 24 GiB pack; Cour 2 / Part 2 batches
+      // were offered for a Season 1 EP 1 request.
+      final TorrentSearchService s = serviceServing(
+        nyaaXmlOf(<(String, int)>[
+          (
+            '[ABdex] Spy x Family S01E01-E12 | Part 1 (BD 1080p '
+                'HEVC x265 10-bit Opus) [Dual-Audio]',
+            38,
+          ),
+          (
+            '[Erai-raws] Spy x Family Cour 2 - 01 ~ 13 '
+                '[1080p][Multiple Subtitle]',
+            117,
+          ),
+          (
+            '[Erai-raws] Spy x Family Part 2 - 01 ~ 13 (v2) '
+                '[1080p][BATCH][Multiple Subtitle]',
+            21,
+          ),
+          ('[SweetSpot] Spy x Family (01-38) [BD HEVC 1080p AAC]', 13),
+          ('[EMBER] Spy x Family S01E01 [1080p] [HEVC WEBRip]', 9),
+          (
+            '[ToonsHub] SPY x FAMILY - S01E01 (MULTi 2160p 4K x264 '
+                'AAC) [Multi-Subs]',
+            4,
+          ),
+        ]),
+      );
+      final TorrentSearchOutcome outcome = await s.searchEpisode(
+        titles: <String>['SPY x FAMILY'],
+        episode: 1,
+        season: 1,
+      );
+      final List<String> titles = outcome.results
+          .map((TorrentResult r) => r.title)
+          .toList();
+      // Cour 2 / Part 2 never offered for S1 EP 1.
+      expect(titles.any((String t) => t.contains('Cour 2')), isFalse);
+      expect(titles.any((String t) => t.contains('Part 2')), isFalse);
+      // Singles first (1080p single, then 2160p single — episodes
+      // prefer 1080p for smooth playback), batches after — even
+      // though batches have more seeders.
+      expect(outcome.results.length, 4);
+      expect(outcome.results[0].isBatch, isFalse);
+      expect(outcome.results[0].quality, TorrentQuality.q1080);
+      expect(outcome.results[1].isBatch, isFalse);
+      expect(outcome.results[2].isBatch, isTrue);
+      expect(outcome.results[3].isBatch, isTrue);
+      // Auto-pick takes the single episode, never the pack.
+      final List<TorrentResult> picks = TorrentSearchService.autoPickCandidates(
+        outcome.results,
+        titles: <String>['SPY x FAMILY'],
+      );
+      expect(picks.first.isBatch, isFalse);
+    });
+
+    test('old anime: synonym variant finds the correct torrent', () async {
+      final TorrentSearchService s = serviceServing(
+        nyaaXmlOf(<(String, int)>[
+          ('[Group] Samurai X - 01 [1080p][HEVC]', 3),
+          ('[Group] Samurai Champloo - 01 [1080p]', 400),
+          ('[Group] Rurouni Kenshin - 02 [1080p]', 50),
+        ]),
+      );
+      final TorrentSearchOutcome outcome = await s.searchEpisode(
+        titles: <String>['Rurouni Kenshin', 'Samurai X'],
+        episode: 1,
+        season: 1,
+      );
+      expect(outcome.results.length, 1);
+      expect(outcome.results.first.title, contains('Samurai X'));
+      expect(outcome.results.first.seeders, 3);
     });
   });
 }

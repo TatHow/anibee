@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:anibee/models.dart';
 import 'package:anibee/services/anilist_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -839,6 +840,50 @@ void main() {
       final SearchDiagnostic? d = svc.lastSearchDiagnostic;
       expect(d!.droppedCount, 1);
       expect(d.summary, contains('1 unmapped'));
+    });
+  });
+
+  group('cleanSynonyms (2.4.4 old-anime torrent variants)', () {
+    test('keeps Latin names, drops native/short/dupes, caps at 4', () {
+      expect(
+        AniListService.cleanSynonyms(
+          <dynamic>[
+            'Samurai X',
+            'るろうに剣心',
+            'RK',
+            'Rurouni Kenshin',
+            'samurai x',
+            'Rurouni Kenshin: Meiji Kenkaku Romantan',
+            'Trust & Betrayal',
+            'Reflection',
+            'Extra One',
+          ],
+          exclude: <String?>['Rurouni Kenshin', 'Rurouni Kenshin'],
+        ),
+        <String>[
+          'Samurai X',
+          'Rurouni Kenshin: Meiji Kenkaku Romantan',
+          'Trust & Betrayal',
+          'Reflection',
+        ],
+      );
+      expect(AniListService.cleanSynonyms(null), isEmpty);
+      expect(AniListService.cleanSynonyms('nope'), isEmpty);
+    });
+
+    test('animeFromMedia carries synonyms', () {
+      final Anime? a = AniListService.animeFromMedia(<String, dynamic>{
+        'id': 45,
+        'title': <String, dynamic>{
+          'romaji': 'Rurouni Kenshin',
+          'english': 'Rurouni Kenshin',
+        },
+        'synonyms': <dynamic>['Samurai X'],
+        'format': 'TV',
+        'episodes': 95,
+      });
+      expect(a, isNotNull);
+      expect(a!.synonyms, <String>['Samurai X']);
     });
   });
 }

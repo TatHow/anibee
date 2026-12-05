@@ -102,26 +102,23 @@ void main() {
       expect(await service.isDownloaded('abc123'), isFalse);
     });
 
-    test(
-      'partialFor prefers persisted engine bytes over preallocated '
-      'file length (0.2.39)',
-      () async {
-        // Go engine storage may preallocate: file length == full
-        // size while only 420 bytes are really downloaded.
-        await writePartial(
-          hash: 'prealloc',
-          fileName: 'movie.mkv',
-          fileSize: 1000,
-          have: 1000,
-          persistedBytes: 420,
-          complete: false,
-        );
-        final TorrentPartial? p = await service.partialFor('prealloc');
-        expect(p, isNotNull);
-        expect(p!.downloadedBytes, 420);
-        expect(await service.isDownloaded('prealloc'), isFalse);
-      },
-    );
+    test('partialFor prefers persisted engine bytes over preallocated '
+        'file length (0.2.39)', () async {
+      // Go engine storage may preallocate: file length == full
+      // size while only 420 bytes are really downloaded.
+      await writePartial(
+        hash: 'prealloc',
+        fileName: 'movie.mkv',
+        fileSize: 1000,
+        have: 1000,
+        persistedBytes: 420,
+        complete: false,
+      );
+      final TorrentPartial? p = await service.partialFor('prealloc');
+      expect(p, isNotNull);
+      expect(p!.downloadedBytes, 420);
+      expect(await service.isDownloaded('prealloc'), isFalse);
+    });
 
     test('isDownloaded is true only when the file is complete', () async {
       await writePartial(
@@ -155,33 +152,30 @@ void main() {
       expect(await service.localFileUrl('nope'), isNull);
     });
 
-    test(
-      'removeTorrentDownload deletes files + Downloads entry',
-      () async {
-        await writePartial(
-          hash: 'feed42',
-          fileName: 'movie.mkv',
-          fileSize: 2000,
-          have: 2000,
-        );
-        final SettingsStore store = await SettingsStore.load();
-        final String key = TorrentService.storeKeyFor('feed42');
-        expect(key, 'torrent:feed42');
-        await store.setDownloadRecord(key, <String, dynamic>{
-          'kind': 'torrent',
-          'title': 'Test Movie',
-          'infoHash': 'feed42',
-        });
-        await store.setDownloadStatus(key, 'downloaded');
-        await service.removeTorrentDownload('feed42', store);
-        expect(store.downloadStatus.containsKey(key), isFalse);
-        expect(store.downloadRecordFor(key), isNull);
-        expect(
-          await Directory('${tmp.path}/downloads/torrents/feed42').exists(),
-          isFalse,
-        );
-      },
-    );
+    test('removeTorrentDownload deletes files + Downloads entry', () async {
+      await writePartial(
+        hash: 'feed42',
+        fileName: 'movie.mkv',
+        fileSize: 2000,
+        have: 2000,
+      );
+      final SettingsStore store = await SettingsStore.load();
+      final String key = TorrentService.storeKeyFor('feed42');
+      expect(key, 'torrent:feed42');
+      await store.setDownloadRecord(key, <String, dynamic>{
+        'kind': 'torrent',
+        'title': 'Test Movie',
+        'infoHash': 'feed42',
+      });
+      await store.setDownloadStatus(key, 'downloaded');
+      await service.removeTorrentDownload('feed42', store);
+      expect(store.downloadStatus.containsKey(key), isFalse);
+      expect(store.downloadRecordFor(key), isNull);
+      expect(
+        await Directory('${tmp.path}/downloads/torrents/feed42').exists(),
+        isFalse,
+      );
+    });
 
     test('removeDownload deletes the directory', () async {
       await writePartial(
@@ -272,56 +266,50 @@ void main() {
       });
     });
 
-    test(
-      'startStreaming adds, waits for the buffered head, and '
-      'exposes the engine stream URL',
-      () async {
-        engine.status = <String, dynamic>{
-          'fraction': 0.6,
-          'downloadedBytes': 12000000,
-          'totalBytes': 20000000,
-          'speedBps': 12582912,
-          'peersConnected': 31,
-          'peersFound': 44,
-          'complete': false,
-          'paused': false,
-          'headBytes': 12000000,
-          'hasMetadata': true,
-        };
-        final List<String> lines = <String>[];
-        final TorrentSession session = await service.startStreaming(
-          resultFor('aaaa1111'),
-          onStatus: lines.add,
-        );
-        expect(session.fileName, 'movie.mkv');
-        expect(session.fileSize, 20000000);
-        expect(
-          service.streamUrlFor(session),
-          'http://127.0.0.1:${engine.port}/stream/aaaa1111',
-        );
-        expect(engine.calls, contains('POST /torrents'));
-        final Map<String, dynamic> addBody = engine.bodies['POST /torrents']!;
-        expect(addBody['magnet'], 'magnet:?xt=urn:btih:aaaa1111');
-        expect(
-          addBody['downloadDir'],
-          endsWith('/downloads/torrents/aaaa1111'),
-        );
-        expect(
-          (addBody['extraTrackers'] as List).length,
-          TorrentService.extraHttpTrackers.length,
-        );
-        expect(service.activeSession.value, same(session));
-        await service.stopSession();
-        expect(service.activeSession.value, isNull);
-        expect(engine.calls, contains('POST /torrents/aaaa1111/remove'));
-        expect(
-          engine.bodies['POST /torrents/aaaa1111/remove']!['deleteFiles'],
-          // 2.4.3: streamed-only files delete at session end —
-          // keeping them until cold launch accumulated 48 GB.
-          isTrue,
-        );
-      },
-    );
+    test('startStreaming adds, waits for the buffered head, and '
+        'exposes the engine stream URL', () async {
+      engine.status = <String, dynamic>{
+        'fraction': 0.6,
+        'downloadedBytes': 12000000,
+        'totalBytes': 20000000,
+        'speedBps': 12582912,
+        'peersConnected': 31,
+        'peersFound': 44,
+        'complete': false,
+        'paused': false,
+        'headBytes': 12000000,
+        'hasMetadata': true,
+      };
+      final List<String> lines = <String>[];
+      final TorrentSession session = await service.startStreaming(
+        resultFor('aaaa1111'),
+        onStatus: lines.add,
+      );
+      expect(session.fileName, 'movie.mkv');
+      expect(session.fileSize, 20000000);
+      expect(
+        service.streamUrlFor(session),
+        'http://127.0.0.1:${engine.port}/stream/aaaa1111',
+      );
+      expect(engine.calls, contains('POST /torrents'));
+      final Map<String, dynamic> addBody = engine.bodies['POST /torrents']!;
+      expect(addBody['magnet'], 'magnet:?xt=urn:btih:aaaa1111');
+      expect(addBody['downloadDir'], endsWith('/downloads/torrents/aaaa1111'));
+      expect(
+        (addBody['extraTrackers'] as List).length,
+        TorrentService.extraHttpTrackers.length,
+      );
+      expect(service.activeSession.value, same(session));
+      await service.stopSession();
+      expect(service.activeSession.value, isNull);
+      expect(engine.calls, contains('POST /torrents/aaaa1111/remove'));
+      expect(
+        engine.bodies['POST /torrents/aaaa1111/remove']!['deleteFiles'],
+        // 2.4.3: streamed-only files delete at session end —
+        // keeping them until cold launch accumulated 48 GB.
+        isTrue,
+      );
+    });
 
     test('zero peers fails honestly, never a dead stream', () async {
       engine.status = <String, dynamic>{
@@ -377,59 +365,113 @@ void main() {
       );
     });
 
-    test(
-      'startDownload registers the card and completion marks it '
-      'downloaded + clears the session',
-      () async {
-        engine.status = <String, dynamic>{
-          'fraction': 0.5,
-          'downloadedBytes': 10000000,
-          'totalBytes': 20000000,
-          'speedBps': 5000000,
-          'peersConnected': 12,
-          'peersFound': 20,
-          'complete': false,
-          'paused': false,
-          'headBytes': 10000000,
-          'hasMetadata': true,
-        };
-        final SettingsStore store = await SettingsStore.load();
-        final TorrentSession session = await service.startDownload(
-          resultFor('dddd4444'),
-          meta: const TorrentDownloadMeta(
-            animeTitle: 'Spirited Away',
-            episodeNumber: null,
-          ),
-          store: store,
-        );
-        final String key = TorrentService.storeKeyFor('dddd4444');
-        expect(store.downloadStatus[key], 'downloading');
-        expect(store.downloadRecordFor(key)?['kind'], 'torrent');
-        expect(store.downloadRecordFor(key)?['title'], 'Spirited Away');
+    test('startDownload registers the card and completion marks it '
+        'downloaded + clears the session', () async {
+      engine.status = <String, dynamic>{
+        'fraction': 0.5,
+        'downloadedBytes': 10000000,
+        'totalBytes': 20000000,
+        'speedBps': 5000000,
+        'peersConnected': 12,
+        'peersFound': 20,
+        'complete': false,
+        'paused': false,
+        'headBytes': 10000000,
+        'hasMetadata': true,
+      };
+      final SettingsStore store = await SettingsStore.load();
+      final TorrentSession session = await service.startDownload(
+        resultFor('dddd4444'),
+        meta: const TorrentDownloadMeta(
+          animeTitle: 'Spirited Away',
+          episodeNumber: null,
+        ),
+        store: store,
+      );
+      final String key = TorrentService.storeKeyFor('dddd4444');
+      expect(store.downloadStatus[key], 'downloading');
+      expect(store.downloadRecordFor(key)?['kind'], 'torrent');
+      expect(store.downloadRecordFor(key)?['title'], 'Spirited Away');
 
-        engine.status = <String, dynamic>{
-          ...engine.status,
-          'fraction': 1.0,
-          'downloadedBytes': 20000000,
-          'speedBps': 0,
-          'complete': true,
-          'headBytes': 20000000,
-        };
-        // Poll loop runs every 500 ms; wait for completion to land.
-        for (int i = 0; i < 40; i++) {
-          if (store.downloadStatus[key] == 'downloaded') break;
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
-        expect(store.downloadStatus[key], 'downloaded');
-        expect(service.activeSession.value, isNull);
-        expect(session.isComplete, isTrue);
-        // File kept: engine remove with deleteFiles false.
-        expect(
-          engine.bodies['POST /torrents/dddd4444/remove']?['deleteFiles'],
-          isFalse,
-        );
-      },
-    );
+      engine.status = <String, dynamic>{
+        ...engine.status,
+        'fraction': 1.0,
+        'downloadedBytes': 20000000,
+        'speedBps': 0,
+        'complete': true,
+        'headBytes': 20000000,
+      };
+      // Poll loop runs every 500 ms; wait for completion to land.
+      for (int i = 0; i < 40; i++) {
+        if (store.downloadStatus[key] == 'downloaded') break;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(store.downloadStatus[key], 'downloaded');
+      expect(service.activeSession.value, isNull);
+      expect(session.isComplete, isTrue);
+      // File kept: engine remove with deleteFiles false.
+      expect(
+        engine.bodies['POST /torrents/dddd4444/remove']?['deleteFiles'],
+        isFalse,
+      );
+    });
+  });
+  group('2.4.4 head readiness (buffering gate)', () {
+    test('2 MiB contiguous head starts playback', () {
+      expect(
+        TorrentService.headReady(
+          headBytes: 2 * 1024 * 1024,
+          downloadedBytes: 3 * 1024 * 1024,
+          fileSize: 3 * 1024 * 1024 * 1024,
+        ),
+        isTrue,
+      );
+    });
+
+    test('14% of a 2160p episode starts even with a short head', () {
+      // JJK S03E12 screenshot: 14% downloaded at 5.3 MB/s, still
+      // buffering under the old 10 MiB contiguous-head gate.
+      expect(
+        TorrentService.headReady(
+          headBytes: 512 * 1024,
+          downloadedBytes: 400 * 1024 * 1024,
+          fileSize: 3 * 1024 * 1024 * 1024,
+        ),
+        isTrue,
+      );
+    });
+
+    test('nothing downloaded yet is not ready', () {
+      expect(
+        TorrentService.headReady(
+          headBytes: 0,
+          downloadedBytes: 0,
+          fileSize: 1000000000,
+        ),
+        isFalse,
+      );
+      // Plenty downloaded but first piece missing: not ready —
+      // the player would have nothing to open.
+      expect(
+        TorrentService.headReady(
+          headBytes: 0,
+          downloadedBytes: 500 * 1024 * 1024,
+          fileSize: 1000000000,
+        ),
+        isFalse,
+      );
+    });
+
+    test('small file: whole file is the target', () {
+      expect(
+        TorrentService.headReady(
+          headBytes: 1000000,
+          downloadedBytes: 1000000,
+          fileSize: 1000000,
+        ),
+        isTrue,
+      );
+    });
   });
 }
 
@@ -463,9 +505,7 @@ class FakeEngine {
     final String bodyText = await utf8.decoder.bind(req).join();
     if (bodyText.isNotEmpty) {
       try {
-        bodies[key] = Map<String, dynamic>.from(
-          jsonDecode(bodyText) as Map,
-        );
+        bodies[key] = Map<String, dynamic>.from(jsonDecode(bodyText) as Map);
       } catch (_) {}
     }
     req.response.headers.contentType = ContentType.json;
@@ -491,6 +531,5 @@ class FakeEngine {
     await req.response.close();
   }
 }
-
 
 class _RealHttpOverrides extends HttpOverrides {}

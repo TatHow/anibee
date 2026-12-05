@@ -521,7 +521,7 @@ class AniListService {
       r'$f:MediaFormat){Page(page:$p,perPage:$n)'
       r'{pageInfo{hasNextPage}media(search:$q,type:ANIME,isAdult:false,'
       r'genre:$g,seasonYear:$y,status:$s,format:$f)'
-      r'{id idMal title{romaji english}coverImage{large extraLarge}'
+      r'{id idMal title{romaji english} synonyms coverImage{large extraLarge}'
       r' format episodes seasonYear averageScore genres description}}}';
 
   /// Minimal search query (0.2.15): only `search` + `type:ANIME`.
@@ -531,7 +531,7 @@ class AniListService {
   static const String _searchQueryMinimal =
       r'query($p:Int,$n:Int,$q:String){Page(page:$p,perPage:$n)'
       r'{pageInfo{hasNextPage}media(search:$q,type:ANIME)'
-      r'{id idMal title{romaji english}coverImage{large extraLarge}'
+      r'{id idMal title{romaji english} synonyms coverImage{large extraLarge}'
       r' format episodes seasonYear averageScore genres description}}}';
 
   /// Variables for [searchAnime]. Pure — unit-tested. Null filter
@@ -564,7 +564,7 @@ class AniListService {
     const String q =
         r'query($p:Int,$n:Int){Page(page:$p,perPage:$n)'
         r'{media(type:ANIME,sort:TRENDING_DESC)'
-        r'{id idMal title{romaji english}coverImage{large extraLarge}'
+        r'{id idMal title{romaji english} synonyms coverImage{large extraLarge}'
         r' format episodes seasonYear averageScore genres description}}}';
     final Map<String, dynamic>? data = await _postSafe(q, <String, Object?>{
       'p': 1,
@@ -592,7 +592,7 @@ class AniListService {
     const String q =
         r'query($p:Int,$n:Int){Page(page:$p,perPage:$n)'
         r'{media(type:ANIME,format:MOVIE,sort:POPULARITY_DESC)'
-        r'{id idMal title{romaji english}coverImage{large extraLarge}'
+        r'{id idMal title{romaji english} synonyms coverImage{large extraLarge}'
         r' format episodes seasonYear averageScore genres description}}}';
     final Map<String, dynamic>? data = await _postSafe(q, <String, Object?>{
       'p': 1,
@@ -691,7 +691,7 @@ class AniListService {
   /// inputs, banner). Returns null when the id is unknown.
   Future<Anime?> mediaById(int anilistId) async {
     final String q =
-        '{Media(id:$anilistId,type:ANIME){id idMal title{romaji english native}'
+        '{Media(id:$anilistId,type:ANIME){id idMal title{romaji english native} synonyms'
         ' coverImage{large extraLarge} bannerImage description status episodes'
         ' nextAiringEpisode{episode airingAt} genres seasonYear format averageScore}}';
     final Map<String, dynamic>? data = await _post(q, <String, Object?>{});
@@ -1451,7 +1451,38 @@ class AniListService {
       // 0.2.36: torrent movie matching (format + Romaji variant).
       isMovie: format == 'MOVIE',
       romajiTitle: title?['romaji'] as String?,
+      synonyms: cleanSynonyms(
+        m['synonyms'],
+        exclude: <String?>[name, title?['romaji'] as String?],
+      ),
     );
+  }
+
+  /// AniList synonyms usable as torrent title variants (2.4.4):
+  /// Latin-script names only (releases are named in English /
+  /// Romaji, never native script), 3+ chars, deduped against the
+  /// main titles, capped at 4 so the search ladder stays short.
+  /// Pure — unit-tested.
+  static List<String> cleanSynonyms(
+    dynamic raw, {
+    List<String?> exclude = const <String?>[],
+  }) {
+    if (raw is! List<dynamic>) return const <String>[];
+    final Set<String> seen = exclude
+        .whereType<String>()
+        .map((String s) => s.trim().toLowerCase())
+        .toSet();
+    final List<String> out = <String>[];
+    for (final dynamic e in raw) {
+      if (e is! String) continue;
+      final String s = e.trim();
+      if (s.length < 3) continue;
+      if (!RegExp(r'[A-Za-z]').hasMatch(s)) continue;
+      if (!seen.add(s.toLowerCase())) continue;
+      out.add(s);
+      if (out.length >= 4) break;
+    }
+    return out;
   }
 
   static String preferredTitle(Map<String, dynamic>? t) {

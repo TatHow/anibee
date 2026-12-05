@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +55,7 @@ const headPriorityBytes = 16 << 20
 // was 16): a wider playhead window keeps more pieces in flight from
 // the connected seeders instead of collapsing throughput onto the
 // few pieces immediately ahead of the player.
-const streamReadahead = 32 << 20
+const streamReadahead = 64 << 20
 
 var global struct {
 	sync.Mutex
@@ -246,6 +248,8 @@ type entry struct {
 	torrentPath   string
 	downloadDir   string
 	extraTrackers []string
+	episode       int // requested episode (0 = movie/unknown)
+	season        int // requested season (0 = unknown)
 	metaReady     chan struct{} // closed when metadata processed (per activation)
 	done          chan struct{} // closed on deactivate, stops watchMetadata
 
@@ -268,6 +272,10 @@ type addRequest struct {
 	TorrentPath   string   `json:"torrentPath"`
 	DownloadDir   string   `json:"downloadDir"`
 	ExtraTrackers []string `json:"extraTrackers"`
+	// Episode/Season identify which file inside a batch pack to
+	// stream (2.4.4). 0 = movie or unknown: largest video wins.
+	Episode int `json:"episode"`
+	Season  int `json:"season"`
 }
 
 type addResponse struct {
@@ -443,6 +451,8 @@ func (s *server) activate(e *entry, req addRequest) error {
 	e.torrentPath = req.TorrentPath
 	e.downloadDir = req.DownloadDir
 	e.extraTrackers = req.ExtraTrackers
+	e.episode = req.Episode
+	e.season = req.Season
 	e.metaReady = make(chan struct{})
 	e.done = make(chan struct{})
 	e.lastReadBytes = 0
@@ -466,7 +476,7 @@ func (s *server) watchMetadata(e *entry, t *torrent.Torrent, metaReady, done cha
 	}
 	info := t.Info()
 	files := t.Files()
-	selected := selectFile(files)
+	selected := selectFile(files, e.season, e.episode)
 
 	// Only the selected file downloads; everything else is priority none.
 	// (Pieces shared with neighbouring files still arrive as part of the
@@ -558,23 +568,82 @@ var videoExts = map[string]bool{
 	".mkv": true, ".mp4": true, ".m4v": true, ".webm": true, ".avi": true,
 }
 
-// selectFile picks the largest video file, or the largest file overall if
-// the torrent has no video file.
-func selectFile(files []*torrent.File) *torrent.File {
-	var best, bestVideo *torrent.File
+// selectFile picks the file to stream. For an episode request
+// (episode > 0) the video file whose name matches that episode
+// wins — inside a batch pack the largest file is a random episode
+// (2.4.4: SPY x FAMILY EP 1 auto-picked a 24 GiB pack and would
+// have played whichever episode file was biggest). Ties and
+// no-match fall back to the largest video file; no video file at
+// all falls back to the largest file overall.
+func selectFile(files []*torrent.File, season, episode int) *torrent.File {
+	var best, bestVideo, bestEpisode *torrent.File
+	bestScore := 0
 	for _, f := range files {
 		if best == nil || f.Length() > best.Length() {
 			best = f
 		}
 		ext := strings.ToLower(filepath.Ext(f.DisplayPath()))
-		if videoExts[ext] && (bestVideo == nil || f.Length() > bestVideo.Length()) {
+		if !videoExts[ext] {
+			continue
+		}
+		if bestVideo == nil || f.Length() > bestVideo.Length() {
 			bestVideo = f
 		}
+		if episode > 0 {
+			score := episodeFileScore(f.DisplayPath(), season, episode)
+			if score > bestScore ||
+				(score == bestScore && score > 0 && bestEpisode != nil &&
+					f.Length() > bestEpisode.Length()) {
+				bestScore = score
+				bestEpisode = f
+			}
+		}
+	}
+	if bestEpisode != nil {
+		return bestEpisode
 	}
 	if bestVideo != nil {
 		return bestVideo
 	}
 	return best
+}
+
+var (
+	reFileSxxEyy = regexp.MustCompile(`(?i)s(\d+)e(\d+)`)
+	reFileEp     = regexp.MustCompile(`(?i)(?:^|[\s\-_\[(])e(?:p|pisode)?[\s._-]?(\d{1,4})(?:v\d+)?(?:$|[\s\-_\]).])`)
+	reFileDash   = regexp.MustCompile(`-\s*(\d{1,4})(?:v\d+)?(?:$|[\s\]_).])`)
+)
+
+// episodeFileScore rates how well a pack file name matches the
+// requested episode: 3 = SxxEyy with matching season (or season
+// unknown), 2 = EP/E/dash number form, 1 = SxxEyy with a
+// different season (absolute-numbered packs), 0 = no match.
+// Pure — unit-tested.
+func episodeFileScore(path string, season, episode int) int {
+	name := filepath.Base(path)
+	if m := reFileSxxEyy.FindStringSubmatch(name); m != nil {
+		s, _ := strconv.Atoi(m[1])
+		e, _ := strconv.Atoi(m[2])
+		if e != episode {
+			return 0
+		}
+		if season <= 0 || s == season {
+			return 3
+		}
+		return 1
+	}
+	if m := reFileEp.FindStringSubmatch(name); m != nil {
+		if e, _ := strconv.Atoi(m[1]); e == episode {
+			return 2
+		}
+		return 0
+	}
+	if m := reFileDash.FindStringSubmatch(name); m != nil {
+		if e, _ := strconv.Atoi(m[1]); e == episode {
+			return 2
+		}
+	}
+	return 0
 }
 
 // cacheMetainfo persists the torrent's metainfo under dataDir so a later

@@ -63,8 +63,7 @@ class TorrentProgress {
   final int seedersConnected;
 
   /// Connected leechers: peers minus seeders, never negative.
-  int get leechersConnected =>
-      (peers - seedersConnected).clamp(0, peers);
+  int get leechersConnected => (peers - seedersConnected).clamp(0, peers);
 
   /// Per-tracker announce results. The Go engine does not surface
   /// these (anacrolix announces internally); kept for API
@@ -297,9 +296,7 @@ class TorrentService {
   final Directory? _baseDirOverride;
   final TorrentEngineStarter _engineStarter;
 
-  static const MethodChannel _channel = MethodChannel(
-    'anibee/torrent_engine',
-  );
+  static const MethodChannel _channel = MethodChannel('anibee/torrent_engine');
 
   static Future<int> _startEngineViaChannel(String dataDir) async {
     final int? port = await _channel.invokeMethod<int>('start', {
@@ -341,8 +338,31 @@ class TorrentService {
   int _sessionGeneration = 0;
 
   /// Playback starts once this much of the video file's head is
-  /// available (or the file is complete when smaller).
-  static const int _bufferHeadBytes = 10 * 1024 * 1024;
+  /// available (or the file is complete when smaller). 2.4.4:
+  /// lowered 10 MiB -> 2 MiB — a 2160p JJK episode sat at 14%
+  /// downloaded / 5.3 MB/s still "Buffering" because the gate
+  /// waited on a long contiguous head before even opening the
+  /// player. 2 MiB covers container metadata + first frames;
+  /// the engine reader's sequential readahead keeps pulling
+  /// ahead during playback.
+  static const int _bufferHeadBytes = 2 * 1024 * 1024;
+
+  /// Head-readiness predicate for starting playback (2.4.4).
+  /// Ready when the contiguous head reaches the target, OR when
+  /// plenty has downloaded (>= 32 MiB) and at least the first
+  /// piece is in — the reader prioritizes the playhead from
+  /// there, so waiting longer only delays a playable stream.
+  static bool headReady({
+    required int headBytes,
+    required int downloadedBytes,
+    required int fileSize,
+  }) {
+    final int target = fileSize > 0 && fileSize < _bufferHeadBytes
+        ? fileSize
+        : _bufferHeadBytes;
+    if (headBytes >= target) return true;
+    return headBytes > 0 && downloadedBytes >= 32 * 1024 * 1024;
+  }
 
   static const Duration _bufferTimeout = Duration(seconds: 90);
   static const Duration _addTimeout = Duration(seconds: 100);
@@ -451,16 +471,12 @@ class TorrentService {
       resp = await _client
           .post(
             _engineUri(port, path),
-            headers: const <String, String>{
-              'Content-Type': 'application/json',
-            },
+            headers: const <String, String>{'Content-Type': 'application/json'},
             body: jsonEncode(body),
           )
           .timeout(timeout);
     } on TimeoutException {
-      throw const TorrentException(
-        'Torrent engine timed out — try again.',
-      );
+      throw const TorrentException('Torrent engine timed out — try again.');
     } catch (e) {
       if (e is TorrentException) rethrow;
       debugPrint('Torrent engine POST $path failed: $e');
@@ -488,10 +504,7 @@ class TorrentService {
 
   /// Best-effort engine call for pause/remove/stop paths — a dead
   /// engine must never wedge session teardown.
-  Future<void> _enginePostQuiet(
-    String path,
-    Map<String, dynamic> body,
-  ) async {
+  Future<void> _enginePostQuiet(String path, Map<String, dynamic> body) async {
     try {
       await _enginePost(path, body, timeout: const Duration(seconds: 10));
     } catch (_) {}
@@ -567,13 +580,10 @@ class TorrentService {
     final Timer dialogTimer = Timer.periodic(
       const Duration(milliseconds: 700),
       (_) async {
-        final Map<String, dynamic>? st = await _engineStatus(
-          result.infoHash,
-        );
+        final Map<String, dynamic>? st = await _engineStatus(result.infoHash);
         if (st == null || generation != _sessionGeneration) return;
         final int found = (st['peersFound'] as num?)?.toInt() ?? 0;
-        final int connected =
-            (st['peersConnected'] as num?)?.toInt() ?? 0;
+        final int connected = (st['peersConnected'] as num?)?.toInt() ?? 0;
         final int secs = DateTime.now().difference(addStartedAt).inSeconds;
         onStatus?.call(
           'Connecting to peers… found $found · connected $connected'
@@ -588,12 +598,14 @@ class TorrentService {
         if (torrentPath == null) 'magnet': result.magnet,
         'downloadDir': dir.path,
         'extraTrackers': extraHttpTrackers,
+        // 2.4.4: which file inside a batch pack to stream.
+        'episode': episodeNumber ?? 0,
+        'season': seasonNumber ?? 0,
       }, timeout: _addTimeout);
     } finally {
       dialogTimer.cancel();
     }
-    final String infoHash =
-        (added['infoHash'] as String?) ?? result.infoHash;
+    final String infoHash = (added['infoHash'] as String?) ?? result.infoHash;
     if (generation != _sessionGeneration) {
       // Cancelled mid-start: remove from the engine and bail.
       await _enginePostQuiet('/torrents/$infoHash/remove', <String, dynamic>{
@@ -623,11 +635,8 @@ class TorrentService {
     );
     // Seed progress from the persisted partial so a resumed
     // download shows its real % immediately, not 0.
-    final Map<String, dynamic>? saved = await _readSessionJson(
-      result.infoHash,
-    );
-    final int savedBytes =
-        (saved?['downloadedBytes'] as num?)?.toInt() ?? 0;
+    final Map<String, dynamic>? saved = await _readSessionJson(result.infoHash);
+    final int savedBytes = (saved?['downloadedBytes'] as num?)?.toInt() ?? 0;
     if (savedBytes > 0 && savedBytes < fileSize) {
       session.lastBytesSeen = savedBytes;
       session.progress.value = TorrentProgress(
@@ -714,12 +723,16 @@ class TorrentService {
     void Function(String)? onStatus,
   }) async {
     final DateTime start = DateTime.now();
-    final int target = session.fileSize < _bufferHeadBytes
-        ? session.fileSize
-        : _bufferHeadBytes;
     while (true) {
       final TorrentProgress p = session.progress.value;
-      if (p.complete || session.headBytes >= target) return;
+      if (p.complete ||
+          headReady(
+            headBytes: session.headBytes,
+            downloadedBytes: p.downloadedBytes,
+            fileSize: session.fileSize,
+          )) {
+        return;
+      }
       final Duration elapsed = DateTime.now().difference(start);
       final int secs = elapsed.inSeconds;
       if (session.maxPeersFound == 0 &&
@@ -790,9 +803,7 @@ class TorrentService {
   void _startPolling(TorrentSession session) {
     _pollTimer?.cancel();
     DateTime lastMirror = DateTime.fromMillisecondsSinceEpoch(0);
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (
-      _,
-    ) async {
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
       if (!identical(activeSession.value, session)) return;
       final Map<String, dynamic>? st = await _engineStatus(
         session.result.infoHash,
@@ -801,8 +812,7 @@ class TorrentService {
       final TorrentProgress prev = session.progress.value;
       final int downloaded =
           (st['downloadedBytes'] as num?)?.toInt() ?? prev.downloadedBytes;
-      final int total =
-          (st['totalBytes'] as num?)?.toInt() ?? session.fileSize;
+      final int total = (st['totalBytes'] as num?)?.toInt() ?? session.fileSize;
       final double fraction =
           (st['fraction'] as num?)?.toDouble() ??
           (total > 0 ? downloaded / total : 0);
@@ -821,19 +831,16 @@ class TorrentService {
         fraction: fraction.clamp(0.0, 1.0),
         downloadedBytes: downloaded,
         totalBytes: total > 0 ? total : session.fileSize,
-        speedBytesPerSec:
-            (st['speedBps'] as num?)?.toDouble() ?? 0,
+        speedBytesPerSec: (st['speedBps'] as num?)?.toDouble() ?? 0,
         peers: (st['peersConnected'] as num?)?.toInt() ?? 0,
         peersFound: (st['peersFound'] as num?)?.toInt() ?? 0,
-        seedersConnected:
-            (st['seedersConnected'] as num?)?.toInt() ?? 0,
+        seedersConnected: (st['seedersConnected'] as num?)?.toInt() ?? 0,
         paused: st['paused'] == true,
         complete: complete,
       );
       if (session.isDownload) {
         unawaited(_syncDownloadStore(session));
-        if (DateTime.now().difference(lastMirror).inMilliseconds >=
-            1000) {
+        if (DateTime.now().difference(lastMirror).inMilliseconds >= 1000) {
           lastMirror = DateTime.now();
           unawaited(_persistSession(session));
         }
@@ -957,9 +964,7 @@ class TorrentService {
     );
     await store.setDownloadStatus(
       key,
-      p.complete
-          ? 'downloaded'
-          : (p.paused ? 'paused' : 'downloading'),
+      p.complete ? 'downloaded' : (p.paused ? 'paused' : 'downloading'),
     );
   }
 
@@ -1054,6 +1059,8 @@ class TorrentService {
         'magnet': session.result.magnet,
         'downloadDir': session.dirPath,
         'extraTrackers': extraHttpTrackers,
+        'episode': session.episodeNumber ?? 0,
+        'season': session.seasonNumber ?? 0,
       },
     );
     session.startedAt = DateTime.now();
@@ -1072,10 +1079,7 @@ class TorrentService {
     if (session.isDownload &&
         session.store != null &&
         session.storeKey != null) {
-      await session.store!.setDownloadStatus(
-        session.storeKey!,
-        'downloading',
-      );
+      await session.store!.setDownloadStatus(session.storeKey!, 'downloading');
     }
   }
 
@@ -1161,8 +1165,7 @@ class TorrentService {
       source: record['source'] as String? ?? 'Torrent',
       title: record['torrentTitle'] as String? ?? 'Torrent',
       infoHash: infoHash,
-      magnet:
-          record['magnet'] as String? ?? 'magnet:?xt=urn:btih:$infoHash',
+      magnet: record['magnet'] as String? ?? 'magnet:?xt=urn:btih:$infoHash',
       torrentUrl: record['torrentUrl'] as String?,
       seeders: (record['seeders'] as num?)?.toInt() ?? 0,
       leechers: 0,
@@ -1377,8 +1380,8 @@ class TorrentService {
     try {
       final Directory base = await _torrentsBaseDir();
       if (!await base.exists()) return 0;
-      final String? activeHash =
-          activeSession.value?.result.infoHash.toLowerCase();
+      final String? activeHash = activeSession.value?.result.infoHash
+          .toLowerCase();
       await for (final FileSystemEntity e in base.list()) {
         if (e is Directory) {
           final String hash = e.path.split(Platform.pathSeparator).last;
@@ -1392,10 +1395,9 @@ class TorrentService {
           if (_enginePort != null) {
             // Engine is up (detached path): drop the torrent there
             // too. Never starts the engine just to purge.
-            await _enginePostQuiet(
-              '/torrents/$hash/remove',
-              <String, dynamic>{'deleteFiles': true},
-            );
+            await _enginePostQuiet('/torrents/$hash/remove', <String, dynamic>{
+              'deleteFiles': true,
+            });
           }
           try {
             await e.delete(recursive: true);
@@ -1435,8 +1437,8 @@ class TorrentService {
     try {
       final Directory base = await _torrentsBaseDir();
       if (!await base.exists()) return 0;
-      final String? activeHash =
-          activeSession.value?.result.infoHash.toLowerCase();
+      final String? activeHash = activeSession.value?.result.infoHash
+          .toLowerCase();
       final List<(Directory, int, DateTime)> dirs =
           <(Directory, int, DateTime)>[];
       int total = 0;
@@ -1492,9 +1494,7 @@ class TorrentService {
     _pollTimer?.cancel();
     unawaited(stopSession());
     if (_enginePort != null) {
-      unawaited(
-        _channel.invokeMethod<void>('stop').catchError((_) {}),
-      );
+      unawaited(_channel.invokeMethod<void>('stop').catchError((_) {}));
     }
     _client.close();
   }

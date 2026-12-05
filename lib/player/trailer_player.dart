@@ -378,6 +378,28 @@ class TrailerPlayer extends ChangeNotifier {
       // playing=true ~17 s in, from open() itself, with the
       // loadStream checks intact). The only play is the explicit
       // guarded one after the checks.
+      // 2.4.4 torrent freeze fix: loopback torrent streams get a
+      // deep demuxer cache + cache-pause, so a piece gap pauses
+      // cleanly (buffering) instead of freezing video while
+      // audio runs on. Online streams keep mpv defaults.
+      if (stream.url.contains('127.0.0.1')) {
+        final PlatformPlayer? platform = _player.platform;
+        if (platform is NativePlayer) {
+          for (final (String, String) prop in <(String, String)>[
+            ('cache', 'yes'),
+            ('demuxer-max-bytes', '${256 * 1024 * 1024}'),
+            ('demuxer-max-back-bytes', '${64 * 1024 * 1024}'),
+            ('demuxer-readahead-secs', '60'),
+            ('cache-pause', 'yes'),
+            ('cache-pause-wait', '5'),
+            ('cache-pause-initial', 'yes'),
+          ]) {
+            try {
+              await platform.setProperty(prop.$1, prop.$2);
+            } catch (_) {}
+          }
+        }
+      }
       await _player.open(
         Media(stream.url, httpHeaders: stream.headers),
         play: false,

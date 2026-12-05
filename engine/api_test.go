@@ -129,6 +129,34 @@ func TestSelectFile(t *testing.T) {
 	}
 }
 
+// 2.4.4: inside a batch pack the requested episode's file must be
+// selected, not the largest file (SPY x FAMILY EP 1 pack).
+func TestEpisodeFileScore(t *testing.T) {
+	cases := []struct {
+		path           string
+		season, episode int
+		want           int
+	}{
+		{"Spy x Family S01E01.mkv", 1, 1, 3},
+		{"Spy x Family S01E02.mkv", 1, 1, 0},
+		{"[Group] Show - S02E01 [1080p].mkv", 1, 1, 1},
+		{"[Group] Show - S02E01 [1080p].mkv", 2, 1, 3},
+		{"[SubsPlease] Dandadan - 01 (1080p).mkv", 1, 1, 2},
+		{"[SubsPlease] Dandadan - 12 (1080p).mkv", 1, 1, 0},
+		{"Show EP01 [XviD].avi", 0, 1, 2},
+		{"Show - 01v2 [1080p].mkv", 1, 1, 2},
+		{"Show E12.mkv", 1, 12, 2},
+		{"extras/NCOP.mkv", 1, 1, 0},
+		{"Show - 01 ~ 12 [Batch].mkv", 1, 1, 2},
+	}
+	for _, tc := range cases {
+		if got := episodeFileScore(tc.path, tc.season, tc.episode); got != tc.want {
+			t.Fatalf("episodeFileScore(%q, %d, %d) = %d, want %d",
+				tc.path, tc.season, tc.episode, got, tc.want)
+		}
+	}
+}
+
 func TestNormalizeHash(t *testing.T) {
 	h, err := normalizeHash("0123456789ABCDEF0123456789abcdef01234567")
 	if err != nil || h != "0123456789abcdef0123456789abcdef01234567" {

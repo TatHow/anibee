@@ -179,6 +179,18 @@ class TorrentSearchService {
   /// with matches wins; later titles are only tried when earlier
   /// ones return nothing. [season] disambiguates SxxEyy titles.
   /// 0-seeder results are hidden unless [includeDead] is true.
+  ///
+  /// 2.4.4 (wrong-anime bug): results must pass ALL of strict
+  /// title match ([matchesAnimeTitle] against every variant),
+  /// season-marker check, and episode match. Before, only the
+  /// episode number was checked, so any anime's S01E01 answered a
+  /// DAN DA DAN EP 1 search and the seeder sort promoted it.
+  /// Queries are quoted-phrase first (Nyaa + AnimeTosho both
+  /// support it — verified live 2026-12-06: `"DAN DA DAN" S01E12`
+  /// returns only DAN DA DAN, unquoted returns Danchi/Dandivine/
+  /// Dark Moon junk that also crowds the 75-item RSS page), with
+  /// an unquoted fallback round that stays strict-filtered (for
+  /// sources where quotes may not work, e.g. AniDex).
   Future<TorrentSearchOutcome> searchEpisode({
     required List<String> titles,
     required int episode,
@@ -187,39 +199,159 @@ class TorrentSearchService {
   }) async {
     final List<String> errors = <String>[];
     bool allDown = true;
-    for (final String title in titles) {
-      final String query = '$title $episode';
-      final TorrentSearchOutcome outcome = await _searchAll(
-        query,
-        errors: errors,
-      );
-      allDown = allDown && outcome.allSourcesFailed;
-      final List<TorrentResult> matched = outcome.results
+
+    List<TorrentResult> filterStrict(List<TorrentResult> raw) {
+      final List<TorrentResult> matched = raw
           .where(
             (TorrentResult r) =>
+                matchesAnimeTitle(r.title, titles) &&
+                seasonMarkerAllows(r.title, season, titleVariants: titles) &&
                 matchEpisode(r.title, episode, season: season).matched,
           )
           .toList();
       // Batch flag: recompute per result (the matcher knows).
-      final List<TorrentResult> flagged = matched
+      return matched
           .map(
             (TorrentResult r) => r.copyWith(
               isBatch: matchEpisode(r.title, episode, season: season).isBatch,
             ),
           )
           .toList();
-      final List<TorrentResult> kept = sortResults(flagged, includeDead);
-      if (kept.isNotEmpty) {
-        return TorrentSearchOutcome(
-          results: kept,
-          errors: _dedupe(errors),
-          allSourcesFailed: allDown,
-        );
+    }
+
+    // Quoted-phrase round over BASE title variants, all merged
+    // in parallel (2.4.4 coverage fix): AniList's full English
+    // title ("JUJUTSU KAISEN Season 3: The Culling Game Part 1")
+    // matches NOTHING on Nyaa — releases are named "Jujutsu
+    // Kaisen S03E01" (verified live 2026-12-06: full-title query
+    // 0 results, base query many). Bases strip the colon
+    // subtitle and season/part suffix; season-name variants
+    // ("Season 3" / "3rd Season") cover the other naming style.
+    // All pools merge before the strict filter, so a popular
+    // recent episode shows its many correct torrents.
+    final List<String> bases = baseTitlesForQuery(titles);
+    final TorrentSearchOutcome quoted = await _searchQueries(
+      _episodeQueries(bases, episode, season),
+      errors: errors,
+    );
+    allDown = allDown && quoted.allSourcesFailed;
+    List<TorrentResult> kept = sortResults(
+      filterStrict(quoted.results),
+      includeDead,
+    );
+    if (kept.isNotEmpty) {
+      return TorrentSearchOutcome(
+        results: kept,
+        errors: _dedupe(errors),
+        allSourcesFailed: allDown,
+      );
+    }
+    // Unquoted fallback (legacy query form), same strict filter —
+    // never a wrong anime, just a wider net for phrase-mismatch
+    // releases and quote-unfriendly sources.
+    final TorrentSearchOutcome unquoted = await _searchQueries(<String>[
+      for (final String b in bases.take(3)) '$b $episode',
+    ], errors: errors);
+    allDown = allDown && unquoted.allSourcesFailed;
+    kept = sortResults(filterStrict(unquoted.results), includeDead);
+    return TorrentSearchOutcome(
+      results: kept,
+      errors: _dedupe(errors),
+      allSourcesFailed: allDown,
+    );
+  }
+
+  /// Base titles for search queries: each variant with the colon
+  /// subtitle cut and any trailing Season/Part/Cour/year suffix
+  /// stripped ("JUJUTSU KAISEN Season 3: The Culling Game Part 1"
+  /// -> "JUJUTSU KAISEN"; "DAN DA DAN Season 2" -> "DAN DA DAN";
+  /// "Hunter x Hunter (2011)" -> "Hunter x Hunter"). Deduped
+  /// case-insensitively, order preserved, capped at 4. The full
+  /// variants still drive the strict title filter — bases only
+  /// widen what the sources are ASKED for.
+  static List<String> baseTitlesForQuery(List<String> titles) {
+    final List<String> out = <String>[];
+    final Set<String> seen = <String>{};
+    for (final String raw in titles) {
+      String t = raw.replaceAll('"', '').trim();
+      final int colon = t.indexOf(':');
+      if (colon > 0) t = t.substring(0, colon).trim();
+      t = t
+          .replaceAll(
+            RegExp(r'\s+(season|part|cour)\s*\d+$', caseSensitive: false),
+            '',
+          )
+          .replaceAll(
+            RegExp(r'\s+\d+(st|nd|rd|th)\s+season$', caseSensitive: false),
+            '',
+          )
+          .replaceAll(RegExp(r'\s*\(\d{4}\)$'), '')
+          .trim();
+      if (t.isEmpty) continue;
+      if (seen.add(t.toLowerCase())) out.add(t);
+      if (out.length >= 4) break;
+    }
+    return out;
+  }
+
+  static String _ordinal(int n) => switch (n) {
+    1 => '1st',
+    2 => '2nd',
+    3 => '3rd',
+    _ => '${n}th',
+  };
+
+  /// Quoted-phrase queries for one episode across [bases]:
+  /// exact base + SxxEyy and exact base + episode number per
+  /// base (the "- 01" SubsPlease form only answers the second,
+  /// S01E01 releases crowd the first), plus season-name forms
+  /// for the first base when season > 1. Capped at 8 queries.
+  static List<String> _episodeQueries(
+    List<String> bases,
+    int episode,
+    int? season,
+  ) {
+    String pad(int n) => n.toString().padLeft(2, '0');
+    final List<String> queries = <String>[];
+    for (final String base in bases.take(3)) {
+      if (season != null) {
+        queries.add('"$base" S${pad(season)}E${pad(episode)}');
       }
+      queries.add('"$base" $episode');
+    }
+    if (season != null && season > 1 && bases.isNotEmpty) {
+      queries.add('"${bases.first} Season $season" $episode');
+      queries.add('"${bases.first} ${_ordinal(season)} Season" $episode');
+    }
+    return queries.take(8).toList();
+  }
+
+  /// Run several query strings against all sources in parallel
+  /// and merge the raw results. allSourcesFailed only when every
+  /// query round failed on every source.
+  Future<TorrentSearchOutcome> _searchQueries(
+    List<String> queries, {
+    required List<String> errors,
+  }) async {
+    if (queries.isEmpty) {
+      return const TorrentSearchOutcome(
+        results: <TorrentResult>[],
+        errors: <String>[],
+        allSourcesFailed: false,
+      );
+    }
+    final List<TorrentSearchOutcome> outcomes = await Future.wait(
+      queries.map((String q) => _searchAll(q, errors: errors)),
+    );
+    final List<TorrentResult> all = <TorrentResult>[];
+    bool allDown = true;
+    for (final TorrentSearchOutcome o in outcomes) {
+      all.addAll(o.results);
+      allDown = allDown && o.allSourcesFailed;
     }
     return TorrentSearchOutcome(
-      results: const <TorrentResult>[],
-      errors: _dedupe(errors),
+      results: all,
+      errors: errors,
       allSourcesFailed: allDown,
     );
   }
@@ -227,7 +359,9 @@ class TorrentSearchService {
   /// Search both sources for a movie, by title only (no episode
   /// number). [titles] = English + Romaji variants; [year] is a soft
   /// signal (see [matchesMovie]). 0-seeder results are hidden unless
-  /// [includeDead] is true.
+  /// [includeDead] is true. Quoted-phrase query first (2.4.4, same
+  /// anti-junk reason as searchEpisode), unquoted fallback after —
+  /// both rounds strict-filtered by [matchesMovie].
   Future<TorrentSearchOutcome> searchMovie({
     required List<String> titles,
     int? year,
@@ -235,16 +369,26 @@ class TorrentSearchService {
   }) async {
     final List<String> errors = <String>[];
     bool allDown = true;
-    for (final String title in titles) {
-      final TorrentSearchOutcome outcome = await _searchAll(
-        title,
-        errors: errors,
-      );
+    // Full titles first, then colon/season-stripped bases —
+    // merged in one round each (same coverage reason as
+    // searchEpisode; strict filter unchanged).
+    final List<String> queryTitles = <String>[
+      ...titles.map((String t) => t.replaceAll('"', '').trim()),
+      ...baseTitlesForQuery(titles),
+    ].where((String t) => t.isNotEmpty).toSet().take(5).toList();
+    for (final bool quoted in <bool>[true, false]) {
+      final TorrentSearchOutcome outcome = await _searchQueries(<String>[
+        for (final String t in queryTitles) quoted ? '"$t"' : t,
+      ], errors: errors);
       allDown = allDown && outcome.allSourcesFailed;
       final List<TorrentResult> matched = outcome.results
           .where((TorrentResult r) => matchesMovie(r.title, titles, year: year))
           .toList();
-      final List<TorrentResult> kept = sortResults(matched, includeDead);
+      final List<TorrentResult> kept = sortResults(
+        matched,
+        includeDead,
+        isMovie: true,
+      );
       if (kept.isNotEmpty) {
         return TorrentSearchOutcome(
           results: kept,
@@ -457,9 +601,8 @@ class TorrentSearchService {
       if (hash != null && hash.isNotEmpty) {
         hash = infoHashToHex(hash);
       } else if (magnet != null && magnet.isNotEmpty) {
-        final RegExpMatch? m = RegExp(
-          r'xt=urn:btih:([A-Za-z0-9]+)',
-        ).firstMatch(magnet);
+        final RegExpMatch? m = RegExp(r'xt=urn:btih:([A-Za-z0-9]+)')
+            .firstMatch(magnet);
         if (m != null) hash = infoHashToHex(m.group(1)!);
       }
       if (hash == null || hash.isEmpty) continue;
@@ -614,23 +757,32 @@ class TorrentSearchService {
 
   /// Dedup by info hash (Nyaa wins over AnimeTosho/AniDex for the
   /// same torrent — it carries downloads + trusted), drop
-  /// 0-seeders unless [includeDead], then sort:
-  ///   1. seeder health first (0.2.41): a torrent with 1–2 seeders
-  ///      sorts BELOW every torrent with 3+ seeders, whatever its
-  ///      quality. "22 peers lekin 2,8kb" was a swarm of leechers
-  ///      with almost nobody uploading — tracker-reported seeders
-  ///      are the only upload capacity the search can see, so a
-  ///      thinly-seeded 4K must not outrank a well-seeded 1080p.
-  ///      A weak torrent still shows, just lower down.
-  ///   2. quality 2160p first, single releases above batches,
-  ///      subtitled above raw, subtitle-only last, then seeders
-  ///      desc, downloads desc, newer first, trusted last.
+  /// 0-seeders unless [includeDead], then sort.
+  ///
+  /// EPISODES (user rule 2026-12-06: "same anime ka episode dikhao
+  /// chahe kam hi seeders kyu na ho" — correctness beats seeders):
+  ///   1. single-episode releases above batch/pack releases,
+  ///      always — a pack is fallback only, however many seeders
+  ///      it has (SPY x FAMILY EP 1 was all batches, auto-pick
+  ///      streamed a 24 GiB pack);
+  ///   2. seeder health (0.2.41): 1–2 seeders sorts below 3+
+  ///      seeders within the same class — "22 peers lekin 2,8kb"
+  ///      was a leecher swarm with almost nobody uploading;
+  ///   3. quality 1080p first (2160p froze playback, 2.4.4),
+  ///      subtitled above raw, subtitle-only
+  ///      last, then seeders desc, downloads desc, newer first,
+  ///      trusted last.
+  ///
+  /// MOVIES (user rule 2026-12-06: "movie pe sabse jyada seeder"):
+  /// single releases above packs, then SEEDERS DESC first — the
+  /// top-seeded movie torrent wins — then quality and the rest.
   /// Public so the sort order is unit-testable (see
   /// torrent_search_test.dart).
   static List<TorrentResult> sortResults(
     List<TorrentResult> results,
-    bool includeDead,
-  ) {
+    bool includeDead, {
+    bool isMovie = false,
+  }) {
     final Map<String, TorrentResult> byHash = <String, TorrentResult>{};
     for (final TorrentResult r in results) {
       final TorrentResult? existing = byHash[r.infoHash];
@@ -643,11 +795,19 @@ class TorrentSearchService {
         .where((TorrentResult r) => includeDead || r.seeders > 0)
         .toList();
     kept.sort((TorrentResult a, TorrentResult b) {
-      int c = _seederBand(a.seeders).compareTo(_seederBand(b.seeders));
+      int c = (a.isBatch ? 1 : 0).compareTo(b.isBatch ? 1 : 0);
       if (c != 0) return c;
-      c = qualityRank(a.quality).compareTo(qualityRank(b.quality));
-      if (c != 0) return c;
-      c = (a.isBatch ? 1 : 0).compareTo(b.isBatch ? 1 : 0);
+      if (isMovie) {
+        c = b.seeders.compareTo(a.seeders);
+        if (c != 0) return c;
+      } else {
+        c = _seederBand(a.seeders).compareTo(_seederBand(b.seeders));
+        if (c != 0) return c;
+      }
+      c = (isMovie ? qualityRank(a.quality) : _episodeQualityRank(a.quality))
+          .compareTo(
+            isMovie ? qualityRank(b.quality) : _episodeQualityRank(b.quality),
+          );
       if (c != 0) return c;
       c = a.flags.subRank.compareTo(b.flags.subRank);
       if (c != 0) return c;
@@ -664,6 +824,20 @@ class TorrentSearchService {
     return kept;
   }
 
+  /// Episode quality preference (2.4.4 freeze fix): 1080p above
+  /// 2160p. A 2160p HEVC episode froze at 2-3s on the phone
+  /// (audio kept playing, video stuck — decode/bitrate load);
+  /// episodes must play SMOOTHLY first. 2160p still shows, just
+  /// below 1080p. Movies keep 2160p-first via [qualityRank]
+  /// (after the seeders rule).
+  static int _episodeQualityRank(TorrentQuality quality) => switch (quality) {
+    TorrentQuality.q1080 => 0,
+    TorrentQuality.q2160 => 1,
+    TorrentQuality.q720 => 2,
+    TorrentQuality.q480 => 3,
+    TorrentQuality.unknown => 4,
+  };
+
   /// Candidates for torrent next-episode autoplay (2.4.2): the
   /// top-seeded result first — highest seeders within the existing
   /// sort (healthy-seeder band first, then 2160p-first quality,
@@ -671,11 +845,25 @@ class TorrentSearchService {
   /// are returned so the caller can fall through to the next
   /// candidate when the top one fails to start, instead of getting
   /// stuck. Re-sorts defensively: callers may hand in raw results.
+  ///
+  /// 2.4.4: when [titles] is given, only strict title matches are
+  /// candidates — auto-pick must never play a wrong anime, even if
+  /// a caller hands in unfiltered results. No match = empty list =
+  /// the player shows "No torrent found" instead. Episodes:
+  /// single-episode candidates before batches (correctness beats
+  /// seeders). Movies ([isMovie]): highest seeders first.
   static List<TorrentResult> autoPickCandidates(
     List<TorrentResult> results, {
     int max = 3,
+    List<String>? titles,
+    bool isMovie = false,
   }) {
-    return sortResults(results, false).take(max).toList();
+    final List<TorrentResult> pool = titles == null
+        ? results
+        : results
+              .where((TorrentResult r) => matchesAnimeTitle(r.title, titles))
+              .toList();
+    return sortResults(pool, false, isMovie: isMovie).take(max).toList();
   }
 
   /// Parse an RSS pubDate ("Mon, 30 Nov 2026 17:25:50 -0000").

@@ -25,6 +25,7 @@ class Anime {
     // title variant (e.g. `Kimi no Na wa` beside `Your Name`).
     this.isMovie = false,
     this.romajiTitle,
+    this.synonyms = const <String>[],
   });
 
   final String id;
@@ -75,6 +76,13 @@ class Anime {
   /// Romaji title from AniList (null when unknown / same as [title]).
   final String? romajiTitle;
 
+  /// AniList synonyms (2.4.4): alternate names releases may use —
+  /// old anime especially ("Samurai X" for Rurouni Kenshin).
+  /// Torrent search tries them after English + Romaji; the strict
+  /// title matcher keeps wrong anime out however many variants
+  /// are tried.
+  final List<String> synonyms;
+
   double get progress {
     if (currentEpisode == null || episodeCount == 0) return 0;
     return (currentEpisode! / episodeCount).clamp(0.0, 1.0);
@@ -94,6 +102,7 @@ class Anime {
     int? seasonNumber,
     bool? isMovie,
     String? romajiTitle,
+    List<String>? synonyms,
   }) {
     return Anime(
       id: id,
@@ -116,6 +125,7 @@ class Anime {
       seasonNumber: seasonNumber ?? this.seasonNumber,
       isMovie: isMovie ?? this.isMovie,
       romajiTitle: romajiTitle ?? this.romajiTitle,
+      synonyms: synonyms ?? this.synonyms,
     );
   }
 
@@ -143,6 +153,7 @@ class Anime {
       'nextEpisodeAt': nextEpisodeAt,
       'isMovie': isMovie,
       'romajiTitle': romajiTitle,
+      'synonyms': synonyms,
     };
   }
 
@@ -176,6 +187,10 @@ class Anime {
       nextEpisodeAt: json['nextEpisodeAt'] as String?,
       isMovie: json['isMovie'] as bool? ?? false,
       romajiTitle: json['romajiTitle'] as String?,
+      synonyms: (json['synonyms'] as List<dynamic>?)
+              ?.map((dynamic e) => e.toString())
+              .toList() ??
+          const <String>[],
     );
   }
 }

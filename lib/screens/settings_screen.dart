@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import '../widgets/motion.dart';
@@ -1383,9 +1384,11 @@ class _SettingsAboutSectionState extends State<SettingsAboutSection> {
   }
 }
 
-/// Torrent cache storage row (2.4.3 safety valve after streamed
-/// torrent files accumulated to 48 GB): shows streamed-cache
-/// size and clears it. Explicit Downloads are never touched.
+/// Torrent cache row. 2.4.9: streaming/prefetch hold pieces in
+/// memory only (nothing on device storage), so this shows the
+/// live RAM window while streaming plus any legacy streamed
+/// files left by older builds, which Clear cache deletes.
+/// Explicit Downloads are never touched.
 class _TorrentCacheTile extends StatefulWidget {
   const _TorrentCacheTile({required this.store, required this.services});
 
@@ -1399,11 +1402,22 @@ class _TorrentCacheTile extends StatefulWidget {
 class _TorrentCacheTileState extends State<_TorrentCacheTile> {
   int? _bytes;
   bool _clearing = false;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
     _refresh();
+    // Live RAM window size while streaming (2.4.9).
+    _timer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
   }
 
   Future<void> _refresh() async {
@@ -1438,13 +1452,17 @@ class _TorrentCacheTileState extends State<_TorrentCacheTile> {
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final int? bytes = _bytes;
+    final int memoryBytes = widget.services.torrents.memoryCacheBytes;
     return SettingsTile(
       title: 'Torrent cache',
       subtitle: bytes == null
           ? 'Calculating…'
+          : memoryBytes > 0
+          ? 'Streaming in memory only — ${formatBytes(memoryBytes)} in use, '
+                'nothing saved to storage'
           : bytes == 0
-          ? 'Empty — streamed torrents delete automatically'
-          : '${formatBytes(bytes)} used by streamed torrents',
+          ? 'Empty — streaming uses memory only, nothing is saved'
+          : '${formatBytes(bytes)} left by older versions',
       leading: ReiconIcon(
         Reicon.outline.trash,
         size: 18,

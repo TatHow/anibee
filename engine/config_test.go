@@ -48,6 +48,12 @@ func TestNewClientConfigSpeedTuning(t *testing.T) {
 	if !cfg.NoDefaultPortForwarding {
 		t.Error("NoDefaultPortForwarding = false, want true on iOS")
 	}
+	// 2.4.9: RAM-window eviction makes "complete" transient;
+	// mutually-complete seeders must stay for seek-back
+	// re-downloads.
+	if cfg.DropMutuallyCompletePeers {
+		t.Error("DropMutuallyCompletePeers = true, want false (memory streaming seek-back)")
+	}
 }
 
 // The head window must keep enough distinct pieces in flight on

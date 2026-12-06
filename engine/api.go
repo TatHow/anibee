@@ -21,6 +21,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /torrents/{hash}/mode", s.handleMode)
 	mux.HandleFunc("POST /torrents/{hash}/remove", s.handleRemove)
 	mux.HandleFunc("GET /stream/{hash}", s.handleStream)
+	mux.HandleFunc("POST /memory-pressure", s.handleMemoryPressure)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Errorf("no such route: %s %s", r.Method, r.URL.Path))
 	})
@@ -129,8 +130,12 @@ func (s *server) handleAdd(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if req.Mode != "" {
 		// Re-adding a live torrent with a mode (e.g. a stream
-		// upgraded to Download) switches its priorities.
-		e.setMode(req.Mode)
+		// upgraded to Download) switches its priorities — and
+		// spills RAM to disk for Download (2.4.9).
+		if err := e.setMode(req.Mode); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	s.waitMetadata(w, r, e)
 }
@@ -178,7 +183,7 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (e *entry) status() statusJSON {
 	e.mu.Lock()
 	t, selected, paused, hasMetadata := e.t, e.selected, e.paused, e.hasMetadata
-	fileSize, snap, mode := e.fileSize, e.snap, e.mode
+	fileSize, snap, mode, mem := e.fileSize, e.snap, e.mode, e.mem
 	e.mu.Unlock()
 
 	if t == nil {
@@ -191,6 +196,7 @@ func (e *entry) status() statusJSON {
 		snap.SeedersConnected = 0
 		snap.LeechersConnected = 0
 		snap.SpeedBps = 0
+		snap.MemoryBytes = 0
 		return snap
 	}
 
@@ -225,11 +231,68 @@ func (e *entry) status() statusJSON {
 	}
 	st.Complete = st.TotalBytes > 0 && st.DownloadedBytes >= st.TotalBytes
 	st.HeadBytes = headBytes(selected)
+	st.Storage = "disk"
+	st.EverDownloadedBytes = st.DownloadedBytes
+	st.WindowReady = st.Complete
+	if mem != nil && !mem.isSpilled() {
+		st.Storage = "memory"
+		st.MemoryBytes = mem.memoryBytes()
+		st.EverDownloadedBytes = e.everDownloadedBytes(selected)
+		if mode == modePrefetch {
+			e.mu.Lock()
+			pieceLength := e.pieceLength
+			e.mu.Unlock()
+			st.WindowReady = st.Complete || prefetchWindowReady(mem, selected, pieceLength)
+		}
+	}
 
 	e.mu.Lock()
 	e.snap = st
 	e.mu.Unlock()
 	return st
+}
+
+// everDownloadedBytes is the selected-file bytes ever verified
+// complete this entry's lifetime (2.4.9): monotonic across RAM
+// eviction and pause/resume, unlike BytesCompleted.
+func (e *entry) everDownloadedBytes(selected *torrent.File) int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.everPieces) == 0 || e.pieceLength <= 0 {
+		return 0
+	}
+	var n int64
+	for index := range e.everPieces {
+		pieceBegin := int64(index) * e.pieceLength
+		pieceEnd := pieceBegin + e.pieceLength
+		lo := max(pieceBegin, e.fileBegin)
+		hi := min(pieceEnd, e.fileEnd)
+		if hi > lo {
+			n += hi - lo
+		}
+	}
+	if n > selected.Length() {
+		n = selected.Length()
+	}
+	return n
+}
+
+// prefetchWindowReady reports whether every selected-file piece
+// inside the prefetch head window is verified in RAM.
+func prefetchWindowReady(mem *memStore, selected *torrent.File, pieceLength int64) bool {
+	begin, end := selected.BeginPieceIndex(), selected.EndPieceIndex()
+	if end <= begin || pieceLength <= 0 {
+		return false
+	}
+	for i := 0; i < end-begin; i++ {
+		if int64(i)*pieceLength >= prefetchWindowBytes {
+			break
+		}
+		if !mem.pieceComplete(begin + i) {
+			return false
+		}
+	}
+	return true
 }
 
 // sampleSpeed derives current download speed from BytesReadData deltas
@@ -341,6 +404,9 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 	if req.TorrentPath == "" {
 		req.TorrentPath = e.torrentPath
 	}
+	if len(req.TorrentBytes) == 0 {
+		req.TorrentBytes = e.torrentBytes
+	}
 	if req.DownloadDir == "" {
 		req.DownloadDir = e.downloadDir
 	}
@@ -350,9 +416,10 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 	e.mu.Unlock()
 
 	if !active {
-		if req.DownloadDir == "" || (req.Magnet == "" && req.TorrentPath == "") {
+		if req.DownloadDir == "" ||
+			(req.Magnet == "" && req.TorrentPath == "" && len(req.TorrentBytes) == 0) {
 			writeError(w, http.StatusBadRequest,
-				fmt.Errorf("nothing to resume from; provide magnet/torrentPath and downloadDir"))
+				fmt.Errorf("nothing to resume from; provide magnet/torrentBytes/torrentPath and downloadDir"))
 			return
 		}
 		if err := s.activate(e, req); err != nil {
@@ -360,7 +427,10 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if req.Mode != "" {
-		e.setMode(req.Mode)
+		if err := e.setMode(req.Mode); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	s.waitMetadata(w, r, e)
 }
@@ -390,8 +460,49 @@ func (s *server) handleMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Errorf("unknown torrent %s", hash))
 		return
 	}
-	e.setMode(body.Mode)
+	if err := e.setMode(body.Mode); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": body.Mode})
+}
+
+// handleMemoryPressure shrinks every RAM window (iOS memory
+// warning, forwarded by Dart): caps halve (floors keep playback
+// viable) and pieces evict down to them, protecting the
+// playhead. Never fails the caller — pressure handling is
+// best-effort by nature.
+func (s *server) handleMemoryPressure(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	entries := make([]*entry, 0, len(s.entries))
+	for _, e := range s.entries {
+		entries = append(entries, e)
+	}
+	s.mu.Unlock()
+	for _, e := range entries {
+		e.mu.Lock()
+		mem, mode, t := e.mem, e.mode, e.t
+		e.mu.Unlock()
+		if mem == nil || mem.isSpilled() {
+			continue
+		}
+		floor := pressureFloorStreamBytes
+		if mode == modePrefetch {
+			floor = pressureFloorPrefetchBytes
+		}
+		capBytes := memCapForMode(mode) / 2
+		if capBytes < floor {
+			capBytes = floor
+		}
+		mem.setCapBytes(capBytes)
+		mem.evictToCap(true)
+		if t != nil {
+			for _, index := range mem.drainEvicted() {
+				t.Piece(index).UpdateCompletion()
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *server) handleRemove(w http.ResponseWriter, r *http.Request) {
@@ -508,11 +619,67 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	reader.SetReadahead(streamReadahead)
 	reader.SetContext(r.Context())
 
+	// Track this connection's read offset as the RAM eviction
+	// anchor (2.4.9): pieces behind it (minus keep-behind) are
+	// dropped; a seek-back range request registers its own
+	// offset, protecting its window while it re-downloads.
+	e.mu.Lock()
+	if e.readers == nil {
+		e.readers = make(map[int64]*streamReaderState)
+	}
+	e.nextReaderID++
+	readerID := e.nextReaderID
+	e.readers[readerID] = &streamReaderState{lastActive: time.Now()}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.readers, readerID)
+		e.mu.Unlock()
+	}()
+	tracked := &trackedReader{Reader: reader, entry: e, id: readerID}
+
 	ext := strings.ToLower(filepath.Ext(fileName))
 	ct := contentTypes[ext]
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	http.ServeContent(w, r, filepath.Base(fileName), time.Time{}, reader)
+	http.ServeContent(w, r, filepath.Base(fileName), time.Time{}, tracked)
+}
+
+// trackedReader wraps a torrent Reader, reporting its
+// file-relative offset to the entry for RAM eviction anchoring.
+type trackedReader struct {
+	torrent.Reader
+	entry *entry
+	id    int64
+	pos   int64
+}
+
+func (tr *trackedReader) report() {
+	tr.entry.mu.Lock()
+	if st := tr.entry.readers[tr.id]; st != nil {
+		st.offset = tr.pos
+		st.lastActive = time.Now()
+	}
+	tr.entry.lastAnchor = tr.pos
+	tr.entry.mu.Unlock()
+}
+
+func (tr *trackedReader) Read(b []byte) (int, error) {
+	n, err := tr.Reader.Read(b)
+	if n > 0 {
+		tr.pos += int64(n)
+		tr.report()
+	}
+	return n, err
+}
+
+func (tr *trackedReader) Seek(off int64, whence int) (int64, error) {
+	pos, err := tr.Reader.Seek(off, whence)
+	if err == nil {
+		tr.pos = pos
+		tr.report()
+	}
+	return pos, err
 }

@@ -1607,7 +1607,7 @@ class _ActiveSessionCard extends StatelessWidget {
                   // Tween between 500 ms polls so the bar glides
                   // instead of stepping.
                   child: TweenAnimationBuilder<double>(
-                    tween: Tween<double>(end: p.fraction),
+                    tween: Tween<double>(end: p.displayFraction),
                     duration: const Duration(milliseconds: 500),
                     curve: Curves.linear,
                     builder: (BuildContext context, double value, Widget? _) {

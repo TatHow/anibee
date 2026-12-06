@@ -395,8 +395,11 @@ class TrailerPlayer extends ChangeNotifier {
         if (platform is NativePlayer) {
           for (final (String, String) prop in <(String, String)>[
             ('cache', 'yes'),
-            ('demuxer-max-bytes', '${256 * 1024 * 1024}'),
-            ('demuxer-max-back-bytes', '${64 * 1024 * 1024}'),
+            // 2.4.9: pieces now also live in the engine's RAM
+            // window (256 MiB cap) — mpv's cache shrinks so the
+            // two together stay jetsam-safe on smaller iPhones.
+            ('demuxer-max-bytes', '${160 * 1024 * 1024}'),
+            ('demuxer-max-back-bytes', '${32 * 1024 * 1024}'),
             ('demuxer-readahead-secs', '60'),
             ('cache-pause', 'yes'),
             ('cache-pause-wait', '5'),

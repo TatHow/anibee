@@ -16,6 +16,7 @@
 package engine
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const version = "anibee-engine/1.3.0 (anacrolix/torrent v1.64.0)"
+const version = "anibee-engine/1.4.0 (anacrolix/torrent v1.64.0)"
 
 // Version returns the engine version string.
 func Version() string { return version }
@@ -49,7 +51,7 @@ const metadataTimeout = 90 * time.Second
 // that gets raised piece priority on add, so playback can start before
 // the reader's own readahead priorities take over. headPieceCount
 // widens it for large-piece torrents (see there).
-const headPriorityBytes = 16 << 20
+var headPriorityBytes int64 = 16 << 20 // var for tests
 
 // streamReadahead is the reader readahead for /stream. 32 MiB (2.4.2,
 // was 16): a wider playhead window keeps more pieces in flight from
@@ -58,7 +60,7 @@ const headPriorityBytes = 16 << 20
 const streamReadahead = 64 << 20
 
 // Torrent modes (2.4.6). The mode decides the selected file's base
-// piece priority:
+// piece priority AND (2.4.9) its storage:
 //
 //   - modeStream: playback. Base priority None — only the head
 //     pieces (Now), the last pieces (High, for moov/cues) and the
@@ -69,11 +71,17 @@ const streamReadahead = 64 << 20
 //     entire file (whole-file Normal was part of the frontier
 //     lag/corrupt/jump reports: at 4% downloaded the pieces were
 //     scattered everywhere except contiguously ahead of the
-//     playhead).
-//   - modeDownload / modePrefetch: fetch the whole file. Base
-//     priority Normal (head/tail still raised), so an explicit
-//     Download completes and a prefetched next episode keeps
-//     downloading past its head while the current one plays.
+//     playhead). Storage is RAM only (memstore.go): a capped
+//     rolling window, pieces behind the playhead evicted,
+//     nothing written to device storage.
+//   - modePrefetch: next-episode head fetch. RAM only too, and
+//     requesting is bounded to the head window
+//     (prefetchWindowBytes) + tail — a whole episode is never
+//     held in memory. Promotion to stream keeps the same RAM
+//     store (instant play, no re-download).
+//   - modeDownload: explicit Download. Whole file Normal, file
+//     storage on disk, persists/resumes as before. Upgrading a
+//     live stream/prefetch spills its RAM window to disk first.
 //
 // Switching modes on a live torrent (prefetch promotion to
 // playback, stream upgraded to Download) is POST
@@ -134,6 +142,13 @@ func Start(dataDir string) (int64, error) {
 	}
 
 	cfg := newClientConfig(abs)
+
+	// 2.4.9: stream/prefetch pieces live in RAM (memstore.go).
+	// A soft heap limit makes the GC return freed window memory
+	// to iOS promptly instead of holding the high-water mark
+	// until jetsam decides for us. Live buffers are capped well
+	// below this (256+192 MiB); the limit only governs garbage.
+	debug.SetMemoryLimit(768 << 20)
 
 	client, err := torrent.NewClient(cfg)
 	if err != nil {
@@ -231,8 +246,13 @@ func newClientConfig(dataDir string) *torrent.ClientConfig {
 	// keep seeding after completion: cfg.Seed stays false.
 	cfg.Seed = false
 	cfg.NoUpload = false
+	// 2.4.9: RAM-window streaming evicts pieces behind the
+	// playhead, so "complete" is transient — dropping mutually
+	// complete seeders (anacrolix default) would strand a
+	// seek-back with nobody to re-download from.
+	cfg.DropMutuallyCompletePeers = false
 	cfg.DownloadRateLimiter = nil // unlimited
-	cfg.HTTPUserAgent = "anibee-engine/1.3.0"
+	cfg.HTTPUserAgent = "anibee-engine/1.4.0"
 	// Respect HTTP_PROXY/HTTPS_PROXY env for tracker announces and web
 	// seeds. Absent on iOS (direct connections there); present in dev/CI
 	// environments that only allow proxied egress.
@@ -274,15 +294,19 @@ type entry struct {
 	mu            sync.Mutex
 	t             *torrent.Torrent // nil while paused
 	store         storage.ClientImplCloser
+	mem           *memStore     // non-nil when stream/prefetch RAM storage
 	selected      *torrent.File // valid while t != nil and hasMetadata
 	paused        bool
 	hasMetadata   bool
 	name          string
 	fileName      string // path relative to downloadDir, '/' separators
 	fileSize      int64
+	fileBegin     int64 // selected file torrent-offset extent
+	fileEnd       int64
 	files         []fileJSON
 	magnet        string
 	torrentPath   string
+	torrentBytes  []byte
 	downloadDir   string
 	extraTrackers []string
 	episode       int           // requested episode (0 = movie/unknown)
@@ -291,6 +315,26 @@ type entry struct {
 	pieceLength   int64         // set when metadata lands (mode switches)
 	metaReady     chan struct{} // closed when metadata processed (per activation)
 	done          chan struct{} // closed on deactivate, stops watchMetadata
+
+	// Pieces ever verified complete (2.4.9): with RAM eviction
+	// BytesCompleted() falls as the window moves, so Dart's
+	// percent + premature-EOF guard read this monotonic set
+	// instead. Survives pause/resume of the same entry.
+	everPieces map[int]bool
+
+	// Active /stream readers (file-relative offsets) — the
+	// eviction anchor is the smallest recent reader offset, so
+	// a seek-back connection protects its own window.
+	readers      map[int64]*streamReaderState
+	nextReaderID int64
+	// Last reported reader offset (file-relative): the anchor
+	// stays at the playhead after a connection closes, so
+	// behind pieces keep evicting instead of the window
+	// snapping back to the file head.
+	lastAnchor int64
+	// Highest piece index whose explicit priority has been
+	// cleared behind the playhead (memory modes).
+	clearedThrough int
 
 	// download-speed sampling (from Stats().BytesReadData deltas)
 	lastReadBytes int64
@@ -306,8 +350,20 @@ type fileJSON struct {
 	Length int64  `json:"length"`
 }
 
+// streamReaderState tracks one live /stream connection's
+// file-relative read offset for the eviction anchor.
+type streamReaderState struct {
+	offset     int64
+	lastActive time.Time
+}
+
 type addRequest struct {
-	Magnet        string   `json:"magnet"`
+	Magnet string `json:"magnet"`
+	// TorrentBytes is the .torrent file content, base64 in JSON
+	// (2.4.9): Dart sends it inline so a stream/prefetch session
+	// writes no source.torrent file to storage. May accompany a
+	// magnet (its trackers/peer addrs still merge in).
+	TorrentBytes  []byte   `json:"torrentBytes"`
 	TorrentPath   string   `json:"torrentPath"`
 	DownloadDir   string   `json:"downloadDir"`
 	ExtraTrackers []string `json:"extraTrackers"`
@@ -350,6 +406,16 @@ type statusJSON struct {
 	HeadBytes         int64  `json:"headBytes"`
 	HasMetadata       bool   `json:"hasMetadata"`
 	Mode              string `json:"mode"`
+	// 2.4.9 memory streaming: where pieces live ("memory" for
+	// stream/prefetch, "disk" for explicit Downloads and
+	// spilled upgrades), RAM currently held, monotonic
+	// ever-verified bytes of the selected file (downloadedBytes
+	// falls as the RAM window evicts behind the playhead), and
+	// whether the prefetch head window is fully fetched.
+	Storage             string `json:"storage"`
+	MemoryBytes         int64  `json:"memoryBytes"`
+	EverDownloadedBytes int64  `json:"everDownloadedBytes"`
+	WindowReady         bool   `json:"windowReady"`
 }
 
 // buildSpec turns an add request into a TorrentSpec + infohash. For magnets
@@ -361,6 +427,33 @@ func (s *server) buildSpec(req addRequest) (*torrent.TorrentSpec, string, error)
 	var magnetTrackers []string
 
 	switch {
+	case len(req.TorrentBytes) > 0 && req.TorrentPath != "":
+		return nil, "", fmt.Errorf("give torrentBytes or torrentPath, not both")
+	case len(req.TorrentBytes) > 0:
+		mi, err := metainfo.Load(bytes.NewReader(req.TorrentBytes))
+		if err != nil {
+			return nil, "", fmt.Errorf("loading torrent bytes: %w", err)
+		}
+		var err2 error
+		spec, err2 = torrent.TorrentSpecFromMetaInfoErr(mi)
+		if err2 != nil {
+			return nil, "", fmt.Errorf("parsing torrent bytes: %w", err2)
+		}
+		if req.Magnet != "" {
+			// Magnet alongside bytes (resume fills bytes in):
+			// keep its trackers / peer addresses / webseeds —
+			// they are not in the metainfo and may be the only
+			// way back to peers.
+			if m, err := metainfo.ParseMagnetUri(req.Magnet); err == nil {
+				magnetTrackers = m.Trackers
+			}
+			if magnetSpec, err := torrent.TorrentSpecFromMagnetUri(req.Magnet); err == nil &&
+				magnetSpec.InfoHash == spec.InfoHash {
+				spec.PeerAddrs = append(spec.PeerAddrs, magnetSpec.PeerAddrs...)
+				spec.Webseeds = append(spec.Webseeds, magnetSpec.Webseeds...)
+				spec.Sources = append(spec.Sources, magnetSpec.Sources...)
+			}
+		}
 	case req.TorrentPath != "" && req.Magnet != "":
 		return nil, "", fmt.Errorf("give magnet or torrentPath, not both")
 	case req.TorrentPath != "":
@@ -399,7 +492,7 @@ func (s *server) buildSpec(req addRequest) (*torrent.TorrentSpec, string, error)
 			}
 		}
 	default:
-		return nil, "", fmt.Errorf("magnet or torrentPath is required")
+		return nil, "", fmt.Errorf("magnet, torrentBytes or torrentPath is required")
 	}
 
 	if spec.InfoHash.IsZero() {
@@ -468,6 +561,13 @@ func newStorage(downloadDir string) (storage.ClientImplCloser, error) {
 
 // activate adds the entry's torrent to the client (or re-adds after pause)
 // and starts the metadata watcher. Caller must not hold e.mu.
+//
+// Storage follows the mode (2.4.9): stream/prefetch get RAM-only
+// memStore (downloadDir is not even created — nothing lands on
+// device storage); download gets file storage at downloadDir.
+// Pausing a stream therefore frees its window; resuming
+// re-fetches the head (buffering, never corruption). Explicit
+// Downloads pause/resume on disk exactly as before.
 func (s *server) activate(e *entry, req addRequest) error {
 	spec, hash, err := s.buildSpec(req)
 	if err != nil {
@@ -476,9 +576,35 @@ func (s *server) activate(e *entry, req addRequest) error {
 	if hash != e.hash {
 		return fmt.Errorf("request is for torrent %s, not %s", hash, e.hash)
 	}
-	store, err := newStorage(req.DownloadDir)
-	if err != nil {
-		return err
+	e.mu.Lock()
+	mode := req.Mode
+	if mode == "" {
+		mode = e.mode
+	}
+	if mode == "" {
+		mode = modeDownload
+	}
+	e.mu.Unlock()
+
+	var store storage.ClientImplCloser
+	var mem *memStore
+	if mode == modeDownload {
+		store, err = newStorage(req.DownloadDir)
+		if err != nil {
+			return err
+		}
+	} else {
+		mem = newMemStore(memCapForMode(mode))
+		mem.onComplete = func(piece int) {
+			e.mu.Lock()
+			if e.everPieces == nil {
+				e.everPieces = make(map[int]bool)
+			}
+			e.everPieces[piece] = true
+			e.mu.Unlock()
+		}
+		mem.setAnchorFunc(e.anchorTorrentOffset)
+		store = mem
 	}
 	spec.Storage = store
 	t, _, err := s.client.AddTorrentSpec(spec)
@@ -489,18 +615,19 @@ func (s *server) activate(e *entry, req addRequest) error {
 	e.mu.Lock()
 	e.t = t
 	e.store = store
+	e.mem = mem
 	e.paused = false
 	e.magnet = req.Magnet
 	e.torrentPath = req.TorrentPath
+	if len(req.TorrentBytes) > 0 {
+		e.torrentBytes = req.TorrentBytes
+	}
 	e.downloadDir = req.DownloadDir
 	e.extraTrackers = req.ExtraTrackers
 	e.episode = req.Episode
 	e.season = req.Season
-	if req.Mode != "" {
-		e.mode = req.Mode
-	} else if e.mode == "" {
-		e.mode = modeDownload
-	}
+	e.mode = mode
+	e.clearedThrough = -1
 	e.metaReady = make(chan struct{})
 	e.done = make(chan struct{})
 	e.lastReadBytes = 0
@@ -509,7 +636,95 @@ func (s *server) activate(e *entry, req addRequest) error {
 	metaReady, done := e.metaReady, e.done
 	e.mu.Unlock()
 	go s.watchMetadata(e, t, metaReady, done)
+	if mem != nil {
+		go e.maintainMemory(t, mem, done)
+	}
 	return nil
+}
+
+// anchorTorrentOffset is the eviction anchor in torrent offsets:
+// the smallest recent /stream reader offset (a seek-back
+// connection protects its own window), or the file head when
+// nobody is reading (prefetch).
+func (e *entry) anchorTorrentOffset() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	anchor := e.fileBegin + e.lastAnchor
+	now := time.Now()
+	first := true
+	for _, r := range e.readers {
+		if now.Sub(r.lastActive) > 30*time.Second {
+			continue
+		}
+		off := e.fileBegin + r.offset
+		if first || off < anchor {
+			anchor = off
+			first = false
+		}
+	}
+	return anchor
+}
+
+// maintainMemory runs per memory-backed activation: evict over
+// cap, tell the client about evicted pieces (UpdateCompletion —
+// without it the client would keep advertising/serving pieces
+// whose RAM is gone and never re-request them on seek-back),
+// and clear explicit piece priorities behind the playhead so
+// evicted head/window pieces are not immediately re-downloaded
+// (reader Now/Readahead priorities still cover seek-backs).
+func (e *entry) maintainMemory(t *torrent.Torrent, mem *memStore, done chan struct{}) {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+		if mem.overCap() {
+			mem.evictToCap(false)
+		}
+		for _, index := range mem.drainEvicted() {
+			t.Piece(index).UpdateCompletion()
+		}
+		e.clearPrioritiesBehind(t)
+	}
+}
+
+// clearPrioritiesBehind drops explicit piece priorities for
+// selected-file pieces fully behind anchor-keepBehind. Only
+// newly-behind pieces are touched (clearedThrough watermark);
+// a seek back does not restore explicit priorities — the
+// reader window drives re-download there.
+func (e *entry) clearPrioritiesBehind(t *torrent.Torrent) {
+	e.mu.Lock()
+	selected, pieceLength, cleared := e.selected, e.pieceLength, e.clearedThrough
+	e.mu.Unlock()
+	if selected == nil || pieceLength <= 0 {
+		return
+	}
+	anchor := e.anchorTorrentOffset()
+	limit := anchor - keepBehindBytes
+	begin, end := selected.BeginPieceIndex(), selected.EndPieceIndex()
+	if cleared < begin-1 {
+		cleared = begin - 1
+	}
+	for i := cleared + 1; i < end; i++ {
+		pieceEnd := int64(i+1) * pieceLength
+		if pieceEnd > limit {
+			break
+		}
+		// Keep the tail pieces' High priority (cues) forever.
+		if i < end-2 {
+			t.Piece(i).SetPriority(torrent.PiecePriorityNone)
+		}
+		cleared = i
+	}
+	e.mu.Lock()
+	if cleared > e.clearedThrough {
+		e.clearedThrough = cleared
+	}
+	e.mu.Unlock()
 }
 
 // watchMetadata waits for metadata, then selects the file to download,
@@ -528,9 +743,16 @@ func (s *server) watchMetadata(e *entry, t *torrent.Torrent, metaReady, done cha
 
 	e.mu.Lock()
 	mode := e.mode
+	mem := e.mem
 	e.pieceLength = info.PieceLength
+	e.fileBegin = selected.Offset()
+	e.fileEnd = selected.Offset() + selected.Length()
+	fileBegin, fileEnd := e.fileBegin, e.fileEnd
 	e.mu.Unlock()
-	applyPriorities(files, selected, mode, info.PieceLength)
+	if mem != nil {
+		mem.setFileExtent(fileBegin, fileEnd)
+	}
+	applyPriorities(files, selected, mode, info.PieceLength, mem != nil && !mem.isSpilled())
 
 	fileList := make([]fileJSON, 0, len(files))
 	for _, f := range files {
@@ -606,14 +828,17 @@ func prioritizeHead(f *torrent.File, pieceLength int64) {
 	}
 }
 
-// applyPriorities sets file priorities for [mode] (2.4.6, see the
-// mode constants): only the selected file ever downloads; in
-// stream mode its base priority is None so requests concentrate
-// in the head/tail explicit pieces + the reader's sequential
-// window, while download/prefetch keep the whole file Normal.
-// (Pieces shared with neighbouring files still arrive as part of
-// the selected file's edge pieces.)
-func applyPriorities(files []*torrent.File, selected *torrent.File, mode string, pieceLength int64) {
+// applyPriorities sets file priorities for [mode] (2.4.6/2.4.9,
+// see the mode constants): only the selected file ever
+// downloads. Stream: base None, requests concentrate in the
+// head/tail explicit pieces + the reader's sequential window.
+// Prefetch in memory: base None + explicit Normal on the head
+// window (prefetchWindowBytes) so requesting is bounded to
+// what RAM will hold — never the whole file. Download (and
+// disk-backed prefetch of an explicit partial): whole file
+// Normal. (Pieces shared with neighbouring files still arrive
+// as part of the selected file's edge pieces.)
+func applyPriorities(files []*torrent.File, selected *torrent.File, mode string, pieceLength int64, memory bool) {
 	for _, f := range files {
 		if f != selected {
 			f.SetPriority(torrent.PiecePriorityNone)
@@ -622,26 +847,67 @@ func applyPriorities(files []*torrent.File, selected *torrent.File, mode string,
 	if selected == nil {
 		return
 	}
-	if mode == modeStream {
+	switch {
+	case mode == modeStream:
 		selected.SetPriority(torrent.PiecePriorityNone)
-	} else {
+	case mode == modePrefetch && memory:
+		selected.SetPriority(torrent.PiecePriorityNone)
+		prioritizePrefetchWindow(selected, pieceLength)
+	default:
 		selected.SetPriority(torrent.PiecePriorityNormal)
 	}
 	prioritizeHead(selected, pieceLength)
+}
+
+// prioritizePrefetchWindow raises explicit Normal priority on
+// the selected file's pieces inside the prefetch head window.
+// Explicit (not file-base) so promotion to stream + the
+// behind-playhead clearing can retire them piece by piece.
+func prioritizePrefetchWindow(f *torrent.File, pieceLength int64) {
+	if pieceLength <= 0 {
+		return
+	}
+	i := 0
+	for p := range f.Pieces() {
+		if int64(i)*pieceLength >= prefetchWindowBytes {
+			break
+		}
+		p.SetPriority(torrent.PiecePriorityNormal)
+		i++
+	}
 }
 
 // setMode switches a live entry's mode and re-applies priorities
 // when metadata (and thus the selected file) is already known.
 // Before metadata it only records the mode; watchMetadata applies
 // it when the file is selected.
-func (e *entry) setMode(mode string) {
+//
+// Storage transitions (2.4.9): stream/prefetch -> download
+// spills the RAM window to disk at downloadDir first (the
+// download then continues whole-file; a spill failure is
+// returned, never silently kept in RAM). Prefetch -> stream
+// keeps the RAM store and raises its cap. Download -> stream
+// stays on disk (the user asked for those files; Dart deletes
+// streamed-only dirs at session end as before).
+func (e *entry) setMode(mode string) error {
 	e.mu.Lock()
 	e.mode = mode
-	t, selected, pieceLength := e.t, e.selected, e.pieceLength
+	t, selected, pieceLength, mem, downloadDir := e.t, e.selected, e.pieceLength, e.mem, e.downloadDir
 	e.mu.Unlock()
-	if t != nil && selected != nil {
-		applyPriorities(t.Files(), selected, mode, pieceLength)
+	if mem != nil && !mem.isSpilled() {
+		if mode == modeDownload {
+			if err := mem.spill(downloadDir); err != nil {
+				return err
+			}
+		} else {
+			mem.setCapBytes(memCapForMode(mode))
+		}
 	}
+	if t != nil && selected != nil {
+		applyPriorities(t.Files(), selected, mode, pieceLength,
+			mem != nil && !mem.isSpilled())
+	}
+	return nil
 }
 
 var videoExts = map[string]bool{
@@ -749,17 +1015,20 @@ func (s *server) cacheMetainfo(hash string, t *torrent.Torrent) {
 }
 
 // deactivate drops the torrent from the client and closes its storage
-// (which flushes/closes the bolt piece-completion DB, releasing its file
-// lock so a resume can reopen it). Files stay on disk. This is the pause
+// (disk: flushes/closes the bolt piece-completion DB, releasing its
+// file lock so a resume can reopen it, files stay; memory: frees
+// the RAM window, nothing was ever written). This is the pause
 // mechanism: anacrolix has no true pause, so pause = drop + re-add on
-// resume, with completion state making the re-add continue where it left
-// off instead of re-downloading.
+// resume, with disk completion state making a Download continue
+// where it left off instead of re-downloading.
 func (e *entry) deactivate() {
 	e.mu.Lock()
 	t, store, done := e.t, e.store, e.done
 	e.t = nil
 	e.store = nil
+	e.mem = nil
 	e.selected = nil
+	e.readers = nil
 	e.mu.Unlock()
 	if done != nil {
 		close(done)

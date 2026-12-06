@@ -16,6 +16,14 @@ import UIKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  // 2.4.9: torrent streaming holds a capped RAM window; on an
+  // iOS memory warning Dart forwards this to the engine, which
+  // halves its window caps and evicts before jetsam kills us.
+  override func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+    super.applicationDidReceiveMemoryWarning(application)
+    torrentEngineChannel?.invokeMethod("memoryPressure", arguments: nil)
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 

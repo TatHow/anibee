@@ -87,6 +87,9 @@ func startSeeder(t *testing.T, fileSize int, pieceLength int64, uploadBps int64)
 	cfg.NoDefaultPortForwarding = true
 	cfg.LocalServiceDiscovery = nil
 	cfg.Seed = true
+	// Real seeders keep the connection; mutually-complete drop
+	// would strand the 2.4.9 seek-back re-download test.
+	cfg.DropMutuallyCompletePeers = false
 	cfg.Slogger = slog.New(slog.DiscardHandler)
 	if uploadBps > 0 {
 		// Small burst: a 1 MiB burst would let the whole first

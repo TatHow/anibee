@@ -134,7 +134,8 @@ void main() {
         expect(promoted, same(prefetch));
         expect(service.activeSession.value, same(prefetch));
         expect(service.prefetchSession.value, isNull);
-        // EP1 streamed files deleted on promotion; EP2 kept.
+        // EP1 removed on promotion. 2.4.9: EP2 prefetch lived
+        // in RAM only — no storage dir was ever created.
         expect(engine.bodies['POST /torrents/ep111111/remove'], isNotNull);
         expect(
           engine.bodies['POST /torrents/ep111111/remove']!['deleteFiles'],
@@ -142,12 +143,12 @@ void main() {
         );
         expect(
           await Directory('${tmp.path}/downloads/torrents/ep222222').exists(),
-          isTrue,
+          isFalse,
         );
       },
     );
 
-    test('stale prefetch dropped + files deleted', () async {
+    test('stale prefetch dropped, nothing on storage (2.4.9)', () async {
       await service.startStreaming(
         resultFor('ep111111', title: 'JJK S03E01'),
         animeId: 'jjk',
@@ -163,7 +164,8 @@ void main() {
       final Directory dir = Directory(
         '${tmp.path}/downloads/torrents/ep222222',
       );
-      expect(await dir.exists(), isTrue);
+      // RAM-only prefetch: no dir before or after the drop.
+      expect(await dir.exists(), isFalse);
       await service.dropPrefetch();
       expect(service.prefetchSession.value, isNull);
       expect(await dir.exists(), isFalse);

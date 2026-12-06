@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -35,6 +36,10 @@ class TorrentProgress {
     this.trackerLines = const <String>[],
     required this.paused,
     required this.complete,
+    this.everDownloadedBytes = 0,
+    this.memoryBytes = 0,
+    this.storageKind = 'disk',
+    this.windowReady = false,
   });
 
   /// 0..1 of the selected video file.
@@ -72,7 +77,36 @@ class TorrentProgress {
   final bool paused;
   final bool complete;
 
-  String get percentLabel => '${(fraction * 100).round()}%';
+  /// Monotonic ever-verified bytes of the selected file
+  /// (2.4.9). Stream/prefetch pieces live in a capped RAM
+  /// window and evict behind the playhead, so
+  /// [downloadedBytes] falls during playback; this never does.
+  /// Percent display + the premature-EOF guard read it.
+  final int everDownloadedBytes;
+
+  /// RAM currently held by the stream/prefetch window
+  /// (0 for explicit Downloads on disk).
+  final int memoryBytes;
+
+  /// 'memory' (stream/prefetch, nothing on device storage) or
+  /// 'disk' (explicit Download / spilled upgrade).
+  final String storageKind;
+
+  /// Prefetch head window fully fetched into RAM (2.4.9):
+  /// Next starts instantly; the rest streams on promotion.
+  final bool windowReady;
+
+  /// Fetched-through fraction: monotonic, eviction-proof.
+  double get everFraction => totalBytes > 0 && everDownloadedBytes > 0
+      ? (everDownloadedBytes / totalBytes).clamp(0.0, 1.0)
+      : fraction;
+
+  /// Fraction for percent/bar display — never runs backwards
+  /// as the RAM window evicts.
+  double get displayFraction =>
+      fraction > everFraction ? fraction : everFraction;
+
+  String get percentLabel => '${(displayFraction * 100).round()}%';
 
   String get speedLabel {
     if (speedBytesPerSec <= 0) return '0 KB/s';
@@ -275,10 +309,14 @@ typedef TorrentEngineStarter = Future<int> Function(String dataDir);
 /// backgrounds (iOS suspends the process). It resumes on reopen —
 /// never claim background downloading works.
 ///
-/// Files live under the app documents dir
+/// Explicit Downloads live under the app documents dir
 /// (`.../downloads/torrents/<infoHash>/`), following the existing
 /// download_service layout — never tmp/cache (iOS may purge them,
-/// and 4K files are large).
+/// and 4K files are large). Stream/prefetch sessions (2.4.9)
+/// write nothing there at all: pieces live in the engine's
+/// capped RAM window and evict behind the playhead, like
+/// Seanime. Legacy streamed dirs from older builds are still
+/// purged at launch / from Settings.
 class TorrentService {
   TorrentService({
     http.Client? client,
@@ -289,7 +327,41 @@ class TorrentService {
   }) : _client = client ?? http.Client(),
        _engineStarter = engineStarter ?? _startEngineViaChannel,
        _zeroPeerTimeoutOverride = zeroPeerTimeout,
-       _bufferTimeoutOverride = bufferTimeout;
+       _bufferTimeoutOverride = bufferTimeout {
+    // iOS memory warning (AppDelegate forwards it on this
+    // channel): shrink the RAM torrent windows before jetsam
+    // decides for us (2.4.9).
+    _channel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'memoryPressure') {
+        await handleMemoryPressure();
+      }
+      return null;
+    });
+  }
+
+  /// iOS memory warning: engine halves its RAM window caps and
+  /// evicts down to them; poster image cache clears too.
+  /// Best-effort — never throws into the platform channel.
+  Future<void> handleMemoryPressure() async {
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    } catch (_) {}
+    if (_enginePort == null) return;
+    await _enginePostQuiet('/memory-pressure', <String, dynamic>{});
+  }
+
+  /// RAM held by live stream/prefetch windows, for the
+  /// Settings torrent-cache row (2.4.9: streaming is memory
+  /// only, nothing on device storage).
+  int get memoryCacheBytes {
+    int total = 0;
+    final TorrentSession? active = activeSession.value;
+    if (active != null) total += active.progress.value.memoryBytes;
+    final TorrentSession? prefetch = prefetchSession.value;
+    if (prefetch != null) total += prefetch.progress.value.memoryBytes;
+    return total;
+  }
 
   final Duration? _zeroPeerTimeoutOverride;
   final Duration? _bufferTimeoutOverride;
@@ -423,12 +495,30 @@ class TorrentService {
         bufferingFor >= const Duration(seconds: 45);
   }
 
+  /// Pure predicate: prefetched swarm made no progress for
+  /// 90 s and its head window is not ready — dead, drop it.
+  /// A window-ready prefetch is never dead (2.4.9: it stops
+  /// downloading by design once the RAM window is full, which
+  /// must not read as a stall).
+  static bool prefetchDead(TorrentSession session, DateTime now) {
+    return !session.isComplete &&
+        !session.progress.value.windowReady &&
+        now.difference(session.lastBytesAt) >= const Duration(seconds: 90) &&
+        now.difference(session.startedAt) >= const Duration(seconds: 90);
+  }
+
   /// Pure predicate: mpv reported EOF/completed while the torrent
   /// file is nowhere near fully downloaded — a premature EOF
   /// (truncated stream), not the real ending. The player must
   /// switch/reconnect, never mark watched or autoplay-next.
+  /// 2.4.9: judged on ever-downloaded bytes, not currently-held
+  /// bytes — a RAM-window stream evicts behind the playhead, so
+  /// at the real ending only the window is held while ~100% has
+  /// passed through it.
   static bool prematureEof(TorrentProgress? progress) {
-    return progress != null && !progress.complete && progress.fraction < 0.99;
+    return progress != null &&
+        !progress.complete &&
+        progress.everFraction < 0.99;
   }
 
   /// Player buffering label for a torrent stream (2.4.6, user:
@@ -621,6 +711,15 @@ class TorrentService {
     int? seasonNumber,
     String mode = 'stream',
   }) async {
+    // 2.4.9: a torrent with an explicit Downloads record keeps
+    // its disk partial — playing/prefetching it must resume
+    // from disk (mode download), not start a RAM window that
+    // ignores the saved pieces.
+    if (mode != 'download' &&
+        _store != null &&
+        _isExplicitDownload(_store!, result.infoHash)) {
+      mode = 'download';
+    }
     final TorrentSession? current = activeSession.value;
     if (current != null &&
         current.result.infoHash.toLowerCase() ==
@@ -648,7 +747,13 @@ class TorrentService {
     if (prefetched != null &&
         prefetched.result.infoHash.toLowerCase() ==
             result.infoHash.toLowerCase()) {
-      return _promotePrefetch(prefetched);
+      final TorrentSession promoted = await _promotePrefetch(prefetched);
+      // Download tapped on the prefetched torrent: spill its
+      // RAM window to disk and fetch the whole file (2.4.9).
+      if (mode == 'download' && promoted.mode != 'download') {
+        await _setEngineMode(promoted, 'download');
+      }
+      return promoted;
     }
     // Any other torrent taking over makes the prefetch stale.
     if (prefetched != null) await dropPrefetch();
@@ -689,15 +794,24 @@ class TorrentService {
     String mode = 'stream',
     required bool Function() isStale,
   }) async {
-    final Directory dir = await _dirFor(result.infoHash);
+    // 2.4.9: stream/prefetch sessions write NOTHING to device
+    // storage — the per-torrent dir is not even created (the
+    // engine holds pieces in a capped RAM window; downloadDir
+    // is only where a later Download upgrade spills to).
+    // Explicit Downloads create it as before.
+    final Directory dir = mode == 'download'
+        ? await _dirFor(result.infoHash)
+        : await _existingDirFor(result.infoHash);
     onStatus?.call('Connecting to peers…');
     final int port = await _ensureEngine();
     debugPrint('Torrent engine on 127.0.0.1:$port');
 
     // Prefer the .torrent file when the result carries one
     // (Nyaa): metadata is instant instead of waiting for a peer
-    // to serve it. Fall back to the magnet on any fetch failure.
-    String? torrentPath;
+    // to serve it. Sent inline as bytes (2.4.9) — no
+    // source.torrent file on storage. Fall back to the magnet
+    // on any fetch failure.
+    String? torrentBytes;
     final String? torrentUrl = result.torrentUrl;
     if (torrentUrl != null && torrentUrl.isNotEmpty) {
       try {
@@ -705,9 +819,7 @@ class TorrentService {
             .get(Uri.parse(torrentUrl))
             .timeout(const Duration(seconds: 20));
         if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-          final File f = File('${dir.path}/source.torrent');
-          await f.writeAsBytes(resp.bodyBytes, flush: true);
-          torrentPath = f.path;
+          torrentBytes = base64Encode(resp.bodyBytes);
         }
       } catch (e) {
         debugPrint('Torrent .torrent fetch failed, magnet fallback: $e');
@@ -735,8 +847,8 @@ class TorrentService {
     Map<String, dynamic> added;
     try {
       added = await _enginePost('/torrents', <String, dynamic>{
-        'torrentPath': ?torrentPath,
-        if (torrentPath == null) 'magnet': result.magnet,
+        'torrentBytes': ?torrentBytes,
+        if (torrentBytes == null) 'magnet': result.magnet,
         'downloadDir': dir.path,
         'extraTrackers': extraHttpTrackers,
         // 2.4.4: which file inside a batch pack to stream.
@@ -778,8 +890,11 @@ class TorrentService {
       seasonNumber: seasonNumber,
     )..mode = mode;
     // Seed progress from the persisted partial so a resumed
-    // download shows its real % immediately, not 0.
-    final Map<String, dynamic>? saved = await _readSessionJson(result.infoHash);
+    // download shows its real % immediately, not 0. Memory
+    // sessions have no partial by design (2.4.9).
+    final Map<String, dynamic>? saved = mode == 'download'
+        ? await _readSessionJson(result.infoHash)
+        : null;
     final int savedBytes = (saved?['downloadedBytes'] as num?)?.toInt() ?? 0;
     if (savedBytes > 0 && savedBytes < fileSize) {
       session.lastBytesSeen = savedBytes;
@@ -796,9 +911,26 @@ class TorrentService {
     return session;
   }
 
-  /// Switch a live session's engine mode (2.4.6). Best-effort:
-  /// a dead engine must never wedge promotion/upgrade paths.
+  /// Switch a live session's engine mode (2.4.6). Promotion to
+  /// stream is best-effort (a dead engine must never wedge
+  /// Next); upgrade to Download spills RAM to disk (2.4.9) and
+  /// its failure is honest — the user asked to save the file.
   Future<void> _setEngineMode(TorrentSession session, String mode) async {
+    if (mode == 'download') {
+      try {
+        await _enginePost(
+          '/torrents/${session.result.infoHash}/mode',
+          <String, dynamic>{'mode': mode},
+          timeout: const Duration(seconds: 60),
+        );
+      } on TorrentException {
+        throw const TorrentException(
+          'Could not save this torrent to Downloads — try again.',
+        );
+      }
+      session.mode = mode;
+      return;
+    }
     session.mode = mode;
     await _enginePostQuiet(
       '/torrents/${session.result.infoHash}/mode',
@@ -901,6 +1033,13 @@ class TorrentService {
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
     if (stale()) return null;
+    // 2.4.9: prefetch is RAM head-window only — unless this
+    // torrent already has an explicit Downloads partial, which
+    // keeps downloading to disk instead.
+    final String mode =
+        _store != null && _isExplicitDownload(_store!, result.infoHash)
+        ? 'download'
+        : 'prefetch';
     final TorrentSession session;
     try {
       session = await _addTorrent(
@@ -909,7 +1048,7 @@ class TorrentService {
         anilistId: anilistId,
         episodeNumber: episodeNumber,
         seasonNumber: seasonNumber,
-        mode: 'prefetch',
+        mode: mode,
         isStale: stale,
       );
     } catch (e) {
@@ -936,20 +1075,19 @@ class TorrentService {
       if (!identical(prefetchSession.value, session)) return;
       final TorrentProgress? prev = await _refreshProgress(session);
       if (prev == null) return;
-      if (session.isComplete && !prev.complete) {
+      // 2.4.9: head window fully in RAM = ready. Stop polling;
+      // promotion streams the rest. (Whole-file completion is
+      // the small-file case of the same thing.)
+      if (session.isComplete || session.progress.value.windowReady) {
         _prefetchTimer?.cancel();
         _prefetchTimer = null;
         unawaited(_persistSession(session));
         return;
       }
       // 2.4.6: a prefetched swarm that makes no progress for
-      // 90 s is dead — drop it (files deleted) so Next falls
-      // back to auto-pick instead of promoting a corpse.
-      if (!session.isComplete &&
-          DateTime.now().difference(session.lastBytesAt) >=
-              const Duration(seconds: 90) &&
-          DateTime.now().difference(session.startedAt) >=
-              const Duration(seconds: 90)) {
+      // 90 s is dead — drop it so Next falls back to auto-pick
+      // instead of promoting a corpse.
+      if (prefetchDead(session, DateTime.now())) {
         unawaited(dropPrefetch());
       }
     });
@@ -1000,8 +1138,12 @@ class TorrentService {
     if (activeSession.value != null) await stopSession();
     session.downloadOnly = false;
     // Playback now: sequential window around the playhead
-    // instead of whole-file prefetch fetching (2.4.6).
-    await _setEngineMode(session, 'stream');
+    // instead of whole-file prefetch fetching (2.4.6). A
+    // disk-backed explicit Download being prefetched keeps
+    // mode download (2.4.9) so its partial still persists.
+    if (session.mode == 'prefetch') {
+      await _setEngineMode(session, 'stream');
+    }
     activeSession.value = session;
     await _persistSession(session);
     _startPolling(session);
@@ -1205,20 +1347,33 @@ class TorrentService {
       if (foundNow > session.maxPeersFound) {
         session.maxPeersFound = foundNow;
       }
-      if (downloaded > session.lastBytesSeen) {
-        session.lastBytesSeen = downloaded;
+      final int everDownloaded =
+          (st['everDownloadedBytes'] as num?)?.toInt() ?? downloaded;
+      final double speedBps = (st['speedBps'] as num?)?.toDouble() ?? 0;
+      // Stall clock (2.4.9): RAM eviction makes downloadedBytes
+      // fall during healthy playback, so progress is
+      // ever-downloaded growth or real speed — never the held
+      // window size.
+      if (everDownloaded > session.lastBytesSeen || speedBps > 1024) {
+        if (everDownloaded > session.lastBytesSeen) {
+          session.lastBytesSeen = everDownloaded;
+        }
         session.lastBytesAt = DateTime.now();
       }
       session.progress.value = TorrentProgress(
         fraction: fraction.clamp(0.0, 1.0),
         downloadedBytes: downloaded,
         totalBytes: total > 0 ? total : session.fileSize,
-        speedBytesPerSec: (st['speedBps'] as num?)?.toDouble() ?? 0,
+        speedBytesPerSec: speedBps,
         peers: (st['peersConnected'] as num?)?.toInt() ?? 0,
         peersFound: (st['peersFound'] as num?)?.toInt() ?? 0,
         seedersConnected: (st['seedersConnected'] as num?)?.toInt() ?? 0,
         paused: st['paused'] == true,
         complete: complete,
+        everDownloadedBytes: everDownloaded,
+        memoryBytes: (st['memoryBytes'] as num?)?.toInt() ?? 0,
+        storageKind: st['storage'] as String? ?? 'disk',
+        windowReady: st['windowReady'] == true,
       );
       return prev;
     }
@@ -1388,7 +1543,12 @@ class TorrentService {
   }
 
   Future<void> _persistSession(TorrentSession session) async {
+    // 2.4.9: stream/prefetch sessions write nothing to storage
+    // (RAM window only). Only explicit Downloads persist
+    // session.json for partial/resume bookkeeping.
+    if (!session.isDownload && session.mode != 'download') return;
     try {
+      await Directory(session.dirPath).create(recursive: true);
       final TorrentProgress p = session.progress.value;
       await File('${session.dirPath}/session.json').writeAsString(
         jsonEncode(<String, dynamic>{
@@ -1435,6 +1595,12 @@ class TorrentService {
       peersFound: p.peersFound,
       paused: true,
       complete: p.complete,
+      everDownloadedBytes: p.everDownloadedBytes,
+      // Pausing frees the RAM window (2.4.9); resume re-fetches
+      // the head with buffering, never corruption.
+      memoryBytes: 0,
+      storageKind: p.storageKind,
+      windowReady: p.windowReady,
     );
     if (session.isDownload &&
         session.store != null &&
@@ -1470,6 +1636,10 @@ class TorrentService {
       peersFound: p.peersFound,
       paused: false,
       complete: p.complete,
+      everDownloadedBytes: p.everDownloadedBytes,
+      memoryBytes: p.memoryBytes,
+      storageKind: p.storageKind,
+      windowReady: p.windowReady,
     );
     if (session.isDownload &&
         session.store != null &&
@@ -1479,11 +1649,10 @@ class TorrentService {
   }
 
   /// Stop the active session. Explicit-download partials stay on
-  /// disk (resumable) unless [deleteFiles]. Streamed-only files
-  /// are ALWAYS deleted here (2.4.3): before this they were only
-  /// purged at cold launch / detach, and since iOS keeps the app
-  /// suspended-but-alive for days, every stream in one process
-  /// lifetime accumulated — 48 GB on the user's phone.
+  /// disk (resumable) unless [deleteFiles]. Streamed sessions
+  /// hold only RAM (2.4.9) — stopping frees the window; any
+  /// legacy streamed dir is still deleted here (2.4.3 rule,
+  /// after streamed files accumulated to 48 GB).
   Future<void> stopSession({bool deleteFiles = false}) async {
     _sessionGeneration++;
     final TorrentSession? session = activeSession.value;
@@ -1631,6 +1800,8 @@ class TorrentService {
     final TorrentSession? session = activeSession.value;
     if (session != null &&
         session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
+      // 2.4.9: a RAM-window stream holds no resumable partial.
+      if (!session.isDownload && session.mode != 'download') return null;
       final TorrentProgress p = session.progress.value;
       if (p.complete || p.downloadedBytes <= 0) return null;
       return TorrentPartial(
@@ -1666,6 +1837,8 @@ class TorrentService {
     final TorrentSession? session = activeSession.value;
     if (session != null &&
         session.result.infoHash.toLowerCase() == infoHash.toLowerCase()) {
+      // 2.4.9: complete in RAM is not downloaded to storage.
+      if (!session.isDownload && session.mode != 'download') return false;
       return session.isComplete;
     }
     final Map<String, dynamic>? saved = await _readSessionJson(infoHash);
@@ -1685,6 +1858,8 @@ class TorrentService {
   }
 
   /// file:// URL of the downloaded video, for offline play.
+  /// Only a COMPLETE explicit Download qualifies — a partial
+  /// file has holes and must stream through the engine instead.
   Future<String?> localFileUrl(String infoHash) async {
     final Map<String, dynamic>? saved = await _readSessionJson(infoHash);
     final String fileName = (saved?['fileName'] as String?) ?? '';
@@ -1692,6 +1867,14 @@ class TorrentService {
     final Directory dir = await _existingDirFor(infoHash);
     final File f = File('${dir.path}/$fileName');
     if (!await f.exists()) return null;
+    // Persisted complete flag is authoritative (preallocated
+    // length lies); legacy sessions without it use full length.
+    if (saved!.containsKey('complete')) {
+      if (saved['complete'] != true) return null;
+    } else {
+      final int fileSize = (saved['fileSize'] as num?)?.toInt() ?? 0;
+      if (fileSize <= 0 || await f.length() < fileSize) return null;
+    }
     return f.uri.toString();
   }
 

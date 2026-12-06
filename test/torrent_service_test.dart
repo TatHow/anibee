@@ -311,6 +311,75 @@ void main() {
       );
     });
 
+    test('stream session writes nothing to storage (2.4.9)', () async {
+      engine.status = <String, dynamic>{
+        'fraction': 0.6,
+        'downloadedBytes': 12000000,
+        'everDownloadedBytes': 12000000,
+        'memoryBytes': 12000000,
+        'storage': 'memory',
+        'totalBytes': 20000000,
+        'speedBps': 12582912,
+        'peersConnected': 31,
+        'peersFound': 44,
+        'complete': false,
+        'paused': false,
+        'headBytes': 12000000,
+        'hasMetadata': true,
+      };
+      final TorrentResult result = TorrentResult(
+        source: 'Nyaa',
+        title: '[Test] Movie 2160p',
+        infoHash: 'eeee5555',
+        magnet: 'magnet:?xt=urn:btih:eeee5555',
+        torrentUrl: 'http://127.0.0.1:${engine.port}/file.torrent',
+        seeders: 59,
+        leechers: 3,
+        downloads: 100,
+        sizeBytes: 20000000,
+      );
+      final TorrentSession session = await service.startStreaming(result);
+      // .torrent went inline as bytes; no magnet, no files.
+      final Map<String, dynamic> addBody = engine.bodies['POST /torrents']!;
+      expect(addBody['torrentBytes'], isNotNull);
+      expect(addBody.containsKey('magnet'), isFalse);
+      expect(addBody['mode'], 'stream');
+      final Directory dir = Directory(
+        '${tmp.path}/downloads/torrents/eeee5555',
+      );
+      expect(
+        await dir.exists(),
+        isFalse,
+        reason: 'stream session must not create its storage dir',
+      );
+      expect(session.progress.value.storageKind, 'memory');
+      expect(service.memoryCacheBytes, 12000000);
+      // RAM-held stream is not a disk partial/download.
+      expect(await service.partialFor('eeee5555'), isNull);
+      expect(await service.isDownloaded('eeee5555'), isFalse);
+      expect(await service.localFileUrl('eeee5555'), isNull);
+      await service.stopSession();
+      expect(await dir.exists(), isFalse);
+    });
+
+    test('memory pressure forwards to the engine (2.4.9)', () async {
+      engine.status = <String, dynamic>{
+        'fraction': 0.6,
+        'downloadedBytes': 12000000,
+        'totalBytes': 20000000,
+        'speedBps': 1000000,
+        'peersConnected': 5,
+        'peersFound': 9,
+        'complete': false,
+        'paused': false,
+        'headBytes': 12000000,
+        'hasMetadata': true,
+      };
+      await service.startStreaming(resultFor('ffff6666'));
+      await service.handleMemoryPressure();
+      expect(engine.calls, contains('POST /memory-pressure'));
+    });
+
     test('zero peers fails honestly, never a dead stream', () async {
       engine.status = <String, dynamic>{
         'fraction': 0,
@@ -484,6 +553,8 @@ void main() {
       int peers = 0,
       int seeders = 0,
       bool complete = false,
+      int everDownloadedBytes = 0,
+      bool windowReady = false,
     }) {
       return TorrentProgress(
         fraction: fraction,
@@ -494,6 +565,8 @@ void main() {
         seedersConnected: seeders,
         paused: false,
         complete: complete,
+        everDownloadedBytes: everDownloadedBytes,
+        windowReady: windowReady,
       );
     }
 
@@ -564,6 +637,47 @@ void main() {
         isFalse,
       );
       expect(TorrentService.prematureEof(null), isFalse);
+      // 2.4.9 RAM window: at the real ending only the window is
+      // held (fraction low) but ~100% passed through it — not
+      // premature. The jump-to-ending case (4% ever) still is.
+      expect(
+        TorrentService.prematureEof(
+          progress(fraction: 0.1, everDownloadedBytes: 999000000),
+        ),
+        isFalse,
+      );
+      expect(
+        TorrentService.prematureEof(
+          progress(fraction: 0.04, everDownloadedBytes: 40000000),
+        ),
+        isTrue,
+      );
+    });
+
+    test('percent label never runs backwards as RAM evicts (2.4.9)', () {
+      final TorrentProgress p = progress(
+        fraction: 0.1,
+        everDownloadedBytes: 800000000,
+      );
+      expect(p.percentLabel, '80%');
+      expect(p.displayFraction, 0.8);
+    });
+
+    test('window-ready prefetch is never dead (2.4.9)', () {
+      final TorrentSession session = TorrentSession(
+        result: resultFor('prefetchdead'),
+        dirPath: tmp.path,
+        fileName: 'episode.mkv',
+        fileSize: 1000000000,
+      );
+      final DateTime now = DateTime.now();
+      session.startedAt = now.subtract(const Duration(minutes: 5));
+      session.lastBytesAt = now.subtract(const Duration(minutes: 5));
+      // No progress + window not ready = dead swarm.
+      expect(TorrentService.prefetchDead(session, now), isTrue);
+      // Window full in RAM: stops downloading by design.
+      session.progress.value = progress(windowReady: true);
+      expect(TorrentService.prefetchDead(session, now), isFalse);
     });
 
     test('buffering label says no seeders plainly, with numbers', () {
@@ -617,10 +731,19 @@ class FakeEngine {
         bodies[key] = Map<String, dynamic>.from(jsonDecode(bodyText) as Map);
       } catch (_) {}
     }
+    if (key == 'GET /file.torrent') {
+      req.response.add(<int>[1, 2, 3, 4, 5]);
+      await req.response.close();
+      return;
+    }
     req.response.headers.contentType = ContentType.json;
     if (key == 'POST /torrents') {
       final String magnet = bodies[key]?['magnet'] as String? ?? '';
-      final String hash = magnet.split('btih:').last;
+      // 2.4.9: .torrent sent inline as bytes, no magnet — the
+      // hash rides in downloadDir's last segment.
+      final String hash = magnet.isNotEmpty
+          ? magnet.split('btih:').last
+          : (bodies[key]?['downloadDir'] as String? ?? '').split('/').last;
       req.response.write(
         jsonEncode(<String, dynamic>{
           'infoHash': hash,

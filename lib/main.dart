@@ -13,6 +13,28 @@ import 'widgets/splash_view.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 2.4.7: a build/layout throw must never present as the blank
+  // uniform-grey screen the user videoed on the Collection tab
+  // (release-mode default ErrorWidget is a plain grey box). Show
+  // a readable dark fallback in the app's own colours instead;
+  // the rest of the app (nav, other tabs) stays usable.
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    return Container(
+      color: AppTheme.bgDark,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(24),
+      child: const Text(
+        'Something went wrong here.\nPlease switch tabs and try again.',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: Colors.white70,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          height: 1.5,
+        ),
+      ),
+    );
+  };
   MediaKit.ensureInitialized();
   final SettingsStore store = await SettingsStore.load();
   // Remote provider config: fetched on launch, bundled fallback when

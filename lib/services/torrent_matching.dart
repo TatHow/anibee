@@ -240,9 +240,22 @@ bool hasEpisodePattern(String normalizedTitle) {
       .hasMatch(t)) {
     return true;
   }
-  if (RegExp(r'\(\d{1,4}\s*-\s*\d{1,4}\)').hasMatch(t)) return true;
+  // Parenthesised range "(48-59)" is an episode pack — but a year
+  // range "(2019-2020)" is just release metadata (2.4.7: it was
+  // rejecting real movie releases).
+  for (final RegExpMatch m in RegExp(
+    r'\((\d{1,4})\s*-\s*(\d{1,4})\)',
+  ).allMatches(t)) {
+    if (int.parse(m.group(1)!) < 1900) return true;
+  }
   if (RegExp(r'\(episodes?[^)]*\d').hasMatch(t)) return true;
-  if (RegExp(r'-\s*\d{1,4}(?=$|[\s\]\)])').hasMatch(t)) return true;
+  // "- NN" episode suffix — but "-2023)" (year range tail) is
+  // metadata, never an episode number.
+  for (final RegExpMatch m in RegExp(
+    r'-\s*(\d{1,4})(?=$|[\s\]\)])',
+  ).allMatches(t)) {
+    if (int.parse(m.group(1)!) < 1900) return true;
+  }
   return false;
 }
 
@@ -252,10 +265,24 @@ bool hasEpisodePattern(String normalizedTitle) {
 /// [dan, da, dan]; "Ingoku Danchi" -> [ingoku, danchi] — whole
 /// tokens only, so "dan" can never hide inside "danchi".
 List<String> titleTokens(String raw) {
-  return normalizeTitle(raw)
+  final List<String> tokens = normalizeTitle(raw)
       .split(RegExp(r'[^a-z0-9]+'))
       .where((String t) => t.isNotEmpty)
       .toList();
+  // Possessive merge (2.4.7): "Heaven's Feel" tokenizes to
+  // [heaven, s, feel] while releases write "Heavens Feel" or
+  // "Heaven`s Feel" — merge a lone trailing "s" into the token
+  // before it so both spellings land on [heavens, feel]. Applied
+  // to variants and releases alike, so it can only align them.
+  final List<String> out = <String>[];
+  for (final String t in tokens) {
+    if (t == 's' && out.isNotEmpty) {
+      out[out.length - 1] = '${out.last}s';
+    } else {
+      out.add(t);
+    }
+  }
+  return out;
 }
 
 /// Strip a trailing season/part/year marker from variant tokens:
@@ -476,28 +503,6 @@ bool seasonMarkerAllows(
   return markers.isEmpty || markers.contains(season);
 }
 
-/// True when [needle] tokens appear in [haystack] in order
-/// within a tight window (allows "the movie" inserted between
-/// franchise and subtitle: "Boku no Hero Academia the Movie:
-/// Futari no Hero" for variant [boku no hero academia futari
-/// no hero]).
-bool _subsequenceInWindow(List<String> haystack, List<String> needle) {
-  if (needle.isEmpty) return false;
-  for (int start = 0; start < haystack.length; start++) {
-    if (haystack[start] != needle.first) continue;
-    int matched = 1;
-    int i = start + 1;
-    while (matched < needle.length && i < haystack.length) {
-      if (haystack[i] == needle[matched]) matched++;
-      i++;
-    }
-    if (matched == needle.length && i - start <= needle.length + 3) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /// Match a release title against a movie (2.4.5 strict).
 ///
 /// The FULL movie title including its subtitle must match:
@@ -540,10 +545,18 @@ bool matchesMovie(String rawTitle, List<String> titleVariants, {int? year}) {
     }
   }
   // Full-title candidates only (no pre-colon franchise cut),
-  // dropping franchise-only prefix variants.
+  // dropping franchise-only prefix variants. 2.4.7: the FIRST
+  // variant (AniList English, or Romaji when English is absent)
+  // is never prefix-dropped — it is a complete movie title even
+  // when another variant extends it ("Suzume" vs romaji "Suzume
+  // no Tojimari", "Belle" vs synonym "Belle: Ryuu to Sobakasu no
+  // Hime"); dropping it hid every English-only release. Later
+  // variants that are a strict prefix of another candidate are
+  // franchise-only synonyms ("My Hero Academia") and still drop.
   final List<List<String>> candidates = <List<String>>[];
-  for (final String variant in titleVariants) {
-    final List<String> t = _stripSeasonSuffix(titleTokens(variant));
+  final List<int> candidateOrigin = <int>[];
+  for (int i = 0; i < titleVariants.length; i++) {
+    final List<String> t = _stripSeasonSuffix(titleTokens(titleVariants[i]));
     if (t.length < 2 &&
         !(t.length == 1 &&
             t.single.length >= 3 &&
@@ -552,21 +565,221 @@ bool matchesMovie(String rawTitle, List<String> titleVariants, {int? year}) {
     }
     if (!candidates.any((List<String> c) => c.join(' ') == t.join(' '))) {
       candidates.add(t);
+      candidateOrigin.add(i);
     }
   }
-  final List<List<String>> full = candidates
-      .where(
-        (List<String> c) => !candidates.any(
-          (List<String> other) =>
-              other.length > c.length &&
-              other.sublist(0, c.length).join(' ') == c.join(' '),
-        ),
-      )
+  final List<List<String>> full = <List<String>>[
+    for (int i = 0; i < candidates.length; i++)
+      if (candidateOrigin[i] == 0 ||
+          !candidates.any(
+            (List<String> other) =>
+                other.length > candidates[i].length &&
+                other.sublist(0, candidates[i].length).join(' ') ==
+                    candidates[i].join(' '),
+          ))
+        candidates[i],
+  ];
+  // 2.4.7 coverage: some movies showed NO torrent sources at all
+  // (user report) because releases drop the generic movie words
+  // AniList carries ("Gekijouban Hibike! Euphonium: Chikai no
+  // Finale" is released as "Hibike Euphonium Chikai no Finale";
+  // "Free! Road to the World: The Dream" as "Free Road to the
+  // World - Yume"). Extra candidates keep the DISTINGUISHING
+  // subtitle required — they only drop generic movie tokens, a
+  // leading "the", or a short trailing colon segment when what
+  // remains is already a full specific title (4+ tokens, so
+  // "My Hero Academia: Two Heroes" can never shrink to the
+  // franchise). See _movieExtraCandidates.
+  final List<List<String>> all = <List<String>>[...full];
+  for (int i = 0; i < titleVariants.length; i++) {
+    for (final List<String> extra in _movieExtraCandidates(
+      titleVariants[i],
+      // Trailing-segment drop only from the primary (English)
+      // title: a romaji head can be a 4-token franchise name
+      // ("Boku no Hero Academia") that no length floor can tell
+      // apart from a specific title, and it let Movie 04 You're
+      // Next back onto the Two Heroes page.
+      allowHeadDrop: i == 0,
+    )) {
+      if (!all.any((List<String> c) => c.join(' ') == extra.join(' '))) {
+        all.add(extra);
+      }
+    }
+  }
+  for (final List<String> candidate in all) {
+    if (_movieCandidateMatches(releaseTokens, candidate)) return true;
+  }
+  return false;
+}
+
+/// Generic movie words releases freely drop. "the" only goes with
+/// "the movie" / "the film" — it is part of real subtitles
+/// ("Road to the World") and must survive there.
+List<String> _stripMovieTokens(List<String> tokens) {
+  const Set<String> generic = <String>{
+    'movie',
+    'film',
+    'gekijouban',
+    'gekijoban',
+  };
+  final List<String> out = <String>[];
+  for (int i = 0; i < tokens.length; i++) {
+    final String t = tokens[i];
+    if (generic.contains(t)) continue;
+    if (t == 'the' &&
+        i + 1 < tokens.length &&
+        generic.contains(tokens[i + 1])) {
+      continue;
+    }
+    out.add(t);
+  }
+  return out;
+}
+
+/// Extra movie candidates for one variant (2.4.7, see
+/// [matchesMovie]). Every candidate still contains the movie's
+/// distinguishing subtitle; none is a bare franchise name.
+List<List<String>> _movieExtraCandidates(
+  String variant, {
+  required bool allowHeadDrop,
+}) {
+  final List<List<String>> out = <List<String>>[];
+  void add(List<String> tokens) {
+    final List<String> t = _stripSeasonSuffix(tokens);
+    if (t.length < 2) return;
+    if (out.any((List<String> c) => c.join(' ') == t.join(' '))) return;
+    out.add(t);
+  }
+
+  final List<String> full = _stripSeasonSuffix(titleTokens(variant));
+  final List<String> segments = variant
+      .split(':')
+      .map((String s) => s.trim())
+      .where((String s) => s.isNotEmpty)
       .toList();
-  for (final List<String> candidate in full) {
-    if (_containsTokenRun(releaseTokens, candidate)) return true;
-    if (_joinedRunMatch(releaseTokens, candidate)) return true;
-    if (_subsequenceInWindow(releaseTokens, candidate)) return true;
+  final List<String> firstSegment = segments.isEmpty
+      ? const <String>[]
+      : titleTokens(segments.first);
+
+  // Movie-token-stripped full title — only when a subtitle
+  // survives the strip (what remains is more than the franchise
+  // segment): "Sword Art Online the Movie: Ordinal Scale" ->
+  // [sword art online ordinal scale]; "Cardcaptor Sakura: The
+  // Movie" -> [cardcaptor sakura] is franchise-only, rejected.
+  final List<String> stripped = _stripMovieTokens(full);
+  if (stripped.length >= 2 &&
+      stripped.join(' ') != full.join(' ') &&
+      stripped.length > firstSegment.length) {
+    add(stripped);
+  }
+  // Leading "the" dropped in releases ("The End of Evangelion"
+  // released as "End of Evangelion").
+  if (full.length >= 3 && full.first == 'the') {
+    add(full.sublist(1));
+  }
+  if (segments.length >= 2) {
+    final List<String> lastSegment = titleTokens(segments.last);
+    // Base + final subtitle, middle segments dropped:
+    // "Sound! Euphonium the Movie: Our Promise: A Brand New Day"
+    // -> [sound euphonium a brand new day].
+    if (segments.length >= 3) {
+      add(<String>[
+        ..._stripMovieTokens(firstSegment),
+        ..._stripMovieTokens(lastSegment),
+      ]);
+    }
+    // Trailing segment dropped when what remains is already a
+    // specific 4+ token title: "Free! Road to the World: The
+    // Dream" -> [free road to the world]. The 4-token floor is
+    // what keeps "My Hero Academia: Two Heroes" (3-token
+    // franchise remainder) and "Detective Conan: The Crimson
+    // Love Letter" (2) from ever shrinking to the franchise.
+    final List<String> head = titleTokens(
+      segments.sublist(0, segments.length - 1).join(':'),
+    );
+    // The floor applies AFTER movie-token stripping: "Sword Art
+    // Online the Movie: Ordinal Scale" head strips to the
+    // 3-token franchise and must not qualify.
+    final List<String> headStripped = _stripMovieTokens(head);
+    if (allowHeadDrop &&
+        headStripped.length >= 4 &&
+        lastSegment.length <= 4) {
+      add(headStripped);
+    }
+    // Final subtitle alone when it is specific (3+ tokens):
+    // "Free! Movie 3: Road to the World - Yume" ->
+    // [road to the world yume]. "Two Heroes" (2) never qualifies.
+    final List<String> lastStripped = _stripMovieTokens(lastSegment);
+    if (lastStripped.length >= 3) add(lastStripped);
+  }
+  return out;
+}
+
+/// True when [candidate] matches [releaseTokens] (contiguous run,
+/// joined spelling, or subsequence-in-window) AND the match is
+/// not immediately followed by a sequel number — "Cardcaptor
+/// Sakura the Movie 2: The Sealed Card" is not "Cardcaptor
+/// Sakura: The Movie", "Ne Zha 2" is not "Ne Zha", "BanG Dream!
+/// Film Live 2nd Stage" is not "Film Live" (all three were
+/// topping their movie pages, live-probed 2026-12-06). A year
+/// after the title is metadata, never a sequel number.
+bool _movieCandidateMatches(
+  List<String> releaseTokens,
+  List<String> candidate,
+) {
+  bool sequelAfter(int endIndex) {
+    if (endIndex >= releaseTokens.length) return false;
+    final String next = releaseTokens[endIndex];
+    final RegExpMatch? ordinal = RegExp(
+      r'^(\d+)(st|nd|rd|th)$',
+    ).firstMatch(next);
+    if (ordinal != null) return int.parse(ordinal.group(1)!) >= 2;
+    if (!RegExp(r'^\d+$').hasMatch(next)) return false;
+    final int n = int.parse(next);
+    return n >= 2 && n < 1900;
+  }
+
+  // Contiguous run.
+  for (int i = 0; i + candidate.length <= releaseTokens.length; i++) {
+    bool same = true;
+    for (int j = 0; j < candidate.length; j++) {
+      if (releaseTokens[i + j] != candidate[j]) {
+        same = false;
+        break;
+      }
+    }
+    if (same && !sequelAfter(i + candidate.length)) return true;
+  }
+  // Joined one-word/spaced spelling.
+  final String joined = candidate.join();
+  if (joined.length >= 6) {
+    for (int i = 0; i < releaseTokens.length; i++) {
+      final StringBuffer run = StringBuffer();
+      for (int j = i; j < releaseTokens.length && j < i + 8; j++) {
+        run.write(releaseTokens[j]);
+        if (run.length == joined.length) {
+          if (run.toString() == joined && !sequelAfter(j + 1)) return true;
+          break;
+        }
+        if (run.length > joined.length) break;
+      }
+    }
+  }
+  // Subsequence within a window (release inserts "Movie 1",
+  // "the Movie", a year, etc. between title tokens).
+  for (int start = 0; start < releaseTokens.length; start++) {
+    if (releaseTokens[start] != candidate.first) continue;
+    int matched = 1;
+    int i = start + 1;
+    while (matched < candidate.length && i < releaseTokens.length) {
+      if (releaseTokens[i] == candidate[matched]) matched++;
+      i++;
+    }
+    if (matched == candidate.length &&
+        i - start <= candidate.length + 3 &&
+        !sequelAfter(i)) {
+      return true;
+    }
   }
   return false;
 }

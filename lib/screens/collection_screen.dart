@@ -130,8 +130,19 @@ class _CollectionScreenState extends State<CollectionScreen> {
         ];
         final List<Anime> current = lists[_tab];
 
-        return ListView(
-          padding: const EdgeInsets.only(bottom: 110),
+        // 2.4.7 blank-grey fix (user video 2026-12-06: tapping
+        // Collection showed a uniform grey screen, nav ghosted,
+        // no content — the release-mode error box). The old body
+        // was a ListView wrapping a shrinkWrap GridView inside
+        // FadeSwap's Stack: unbounded height, and shrinkWrap
+        // builds EVERY card at once (hundreds of synced titles,
+        // each starting a poster disk/network load) inside an
+        // IndexedStack that lays this tab out at startup. Now:
+        // fixed header + Expanded lazy GridView.builder — bounded
+        // height, only visible cards build. A global
+        // ErrorWidget.builder (main.dart) also replaces the grey
+        // box with a readable dark fallback if anything throws.
+        return Column(
           children: <Widget>[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 56, 16, 12),
@@ -196,20 +207,20 @@ class _CollectionScreenState extends State<CollectionScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            FadeSwap(
-              child: current.isEmpty
-                  ? _EmptyList(
-                      key: ValueKey<String>('empty-${_tabs[_tab].status}'),
-                      tab: _tabs[_tab].status,
-                      secondaryText: secondaryText,
-                      onBrowse: widget.onBrowse,
-                    )
-                  : Padding(
-                      key: ValueKey<String>('grid-${_tabs[_tab].status}'),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: GridView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
+            Expanded(
+              child: FadeSwap(
+                child: current.isEmpty
+                    ? SingleChildScrollView(
+                        key: ValueKey<String>('empty-${_tabs[_tab].status}'),
+                        child: _EmptyList(
+                          tab: _tabs[_tab].status,
+                          secondaryText: secondaryText,
+                          onBrowse: widget.onBrowse,
+                        ),
+                      )
+                    : GridView.builder(
+                        key: ValueKey<String>('grid-${_tabs[_tab].status}'),
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
                         gridDelegate:
                             const SliverGridDelegateWithFixedCrossAxisCount(
                               crossAxisCount: 3,
@@ -227,7 +238,7 @@ class _CollectionScreenState extends State<CollectionScreen> {
                           );
                         },
                       ),
-                    ),
+              ),
             ),
           ],
         );
@@ -287,7 +298,6 @@ class _ListTab extends StatelessWidget {
 
 class _EmptyList extends StatelessWidget {
   const _EmptyList({
-    super.key,
     required this.tab,
     required this.secondaryText,
     required this.onBrowse,

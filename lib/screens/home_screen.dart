@@ -1251,7 +1251,10 @@ class _GridCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final int score = (anime.rating * 10).round();
+    // 2.4.7: rating is AniList averageScore/20 (0-5) — the old
+    // badge showed (rating*10)% ("43%" for a 4.3 title). Star
+    // rating, one decimal, same as Detail and the Home hero.
+    final String score = anime.rating.toStringAsFixed(1);
     return PressScale(
       child: GestureDetector(
         onTap: onTap,
@@ -1287,7 +1290,7 @@ class _GridCard extends StatelessWidget {
                             ),
                             const SizedBox(width: 3),
                             Text(
-                              '$score%',
+                              score,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 12,
@@ -1346,7 +1349,7 @@ class _MovieCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final int score = (anime.rating * 10).round();
+    final String score = anime.rating.toStringAsFixed(1);
     return PressScale(
       child: GestureDetector(
         onTap: onTap,
@@ -1382,7 +1385,7 @@ class _MovieCard extends StatelessWidget {
                             ),
                             const SizedBox(width: 3),
                             Text(
-                              '$score%',
+                              score,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 12,

@@ -374,26 +374,70 @@ class TorrentSearchService {
     // ("My Hero Academia") flooded the Two Heroes page with
     // season packs and other movies. The subtitle is part of
     // the movie's identity and part of every query.
-    final List<String> queryTitles = titles
+    // 2.4.7: all 6 variants (the 6th was dropped), plus derived
+    // query spellings releases actually use — colon dropped,
+    // generic movie words dropped ("Gekijouban Hibike!
+    // Euphonium: Chikai no Finale" -> "Hibike! Euphonium Chikai
+    // no Finale"). Derived queries still carry the subtitle;
+    // matchesMovie re-checks every result regardless.
+    final List<String> baseTitles = titles
         .map((String t) => t.replaceAll('"', '').trim())
         .where((String t) => t.isNotEmpty)
         .toSet()
-        .take(5)
+        .take(6)
         .toList();
+    final List<String> queryTitles = <String>[...baseTitles];
+    for (final String t in baseTitles) {
+      final String derived = t
+          .replaceAll(':', ' ')
+          .replaceAll(
+            RegExp(
+              r'\b(the\s+movie|the\s+film|movie|film|gekijouban|gekijoban)\b',
+              caseSensitive: false,
+            ),
+            ' ',
+          )
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (derived.isNotEmpty &&
+          derived.toLowerCase() != t.toLowerCase() &&
+          !queryTitles.any(
+            (String q) => q.toLowerCase() == derived.toLowerCase(),
+          )) {
+        queryTitles.add(derived);
+      }
+      if (queryTitles.length >= 10) break;
+    }
+    // Quoted round first; when it keeps only a handful, ALSO run
+    // the unquoted round and merge (2.4.7: a quoted round keeping
+    // 1-3 results used to block the wider round entirely — One
+    // Piece Film Strong World showed 2, Bleach Hell Verse 3,
+    // while unquoted finds the rest). sortResults dedupes by
+    // info hash, so merging is safe.
+    final List<TorrentResult> matched = <TorrentResult>[];
     for (final bool quoted in <bool>[true, false]) {
       final TorrentSearchOutcome outcome = await _searchQueries(<String>[
         for (final String t in queryTitles) quoted ? '"$t"' : t,
       ], errors: errors);
       allDown = allDown && outcome.allSourcesFailed;
-      final List<TorrentResult> matched = outcome.results
-          .where((TorrentResult r) => matchesMovie(r.title, titles, year: year))
-          .toList();
+      matched.addAll(
+        outcome.results.where(
+          (TorrentResult r) => matchesMovie(r.title, titles, year: year),
+        ),
+      );
       final List<TorrentResult> kept = sortResults(
         matched,
         includeDead,
         isMovie: true,
       );
-      if (kept.isNotEmpty) {
+      if (kept.length >= 10) {
+        return TorrentSearchOutcome(
+          results: kept,
+          errors: _dedupe(errors),
+          allSourcesFailed: allDown,
+        );
+      }
+      if (!quoted) {
         return TorrentSearchOutcome(
           results: kept,
           errors: _dedupe(errors),
@@ -960,6 +1004,11 @@ class TorrentSearchService {
         .replaceAll('&gt;', '>')
         .replaceAll('&quot;', '"')
         .replaceAll('&#039;', "'")
+        // 2.4.7: Nyaa also emits &#39; / &apos; ("Kiki&#39;s
+        // Delivery Service") — left literal, the token stream
+        // carried a junk "39" token inside the title.
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
         .trim();
   }
 }

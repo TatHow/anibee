@@ -89,9 +89,19 @@ class Anime {
   /// are tried.
   final List<String> synonyms;
 
+  /// Display title that is never blank (hostile/partial synced
+  /// data must still render a readable card).
+  String get displayTitle {
+    final String trimmed = title.trim();
+    return trimmed.isEmpty ? 'Unknown title' : trimmed;
+  }
+
   double get progress {
-    if (currentEpisode == null || episodeCount == 0) return 0;
-    return (currentEpisode! / episodeCount).clamp(0.0, 1.0);
+    final int? current = currentEpisode;
+    if (current == null || current <= 0 || episodeCount <= 0) return 0;
+    final double value = current / episodeCount;
+    if (!value.isFinite) return 0;
+    return value.clamp(0.0, 1.0);
   }
 
   Anime copyWith({
@@ -138,67 +148,122 @@ class Anime {
   /// 0.2.11: JSON for AniList-sync persistence + backup/restore.
   /// Gradient is a UI constant (not per-title data) — it is NOT
   /// stored; fromJson restores the default purple gradient.
+  ///
+  /// 2.4.8: every value is sanitized before it can reach
+  /// jsonEncode — a non-finite rating (NaN/Infinity from a bad
+  /// source payload) used to make saving a title throw, and
+  /// negative counts rendered nonsense progress.
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
-      'id': id,
-      'title': title,
-      'rating': rating,
-      'year': year,
-      'episodeCount': episodeCount,
-      'genres': genres,
+      'id': id.trim().isEmpty ? 'unknown' : id.trim(),
+      'title': displayTitle,
+      'rating': rating.isFinite ? rating.clamp(0.0, 5.0) : 0.0,
+      'year': year < 0 ? 0 : year,
+      'episodeCount': episodeCount < 0 ? 0 : episodeCount,
+      'genres': genres.where((String g) => g.trim().isNotEmpty).toList(),
       'synopsis': synopsis,
-      'posterUrl': posterUrl,
-      'anilistId': anilistId,
-      'malId': malId,
-      'currentEpisode': currentEpisode,
-      'minutesLeft': minutesLeft,
-      'seasonNumber': seasonNumber,
+      'posterUrl': _cleanPosterUrl(posterUrl),
+      'anilistId': (anilistId ?? 0) > 0 ? anilistId : null,
+      'malId': (malId ?? 0) > 0 ? malId : null,
+      'currentEpisode': (currentEpisode ?? 0) > 0 ? currentEpisode : null,
+      'minutesLeft': (minutesLeft ?? 0) > 0 ? minutesLeft : null,
+      'seasonNumber': (seasonNumber ?? 0) > 0 ? seasonNumber : null,
       'isSaved': isSaved,
-      'nextEpisode': nextEpisode,
+      'nextEpisode': (nextEpisode ?? 0) > 0 ? nextEpisode : null,
       'nextEpisodeIn': nextEpisodeIn,
       'nextEpisodeAt': nextEpisodeAt,
       'isMovie': isMovie,
       'romajiTitle': romajiTitle,
-      'synonyms': synonyms,
+      'synonyms': synonyms.where((String e) => e.trim().isNotEmpty).toList(),
     };
   }
 
-  static Anime? fromJson(Map<String, dynamic> json) {
-    final String? id = json['id'] as String?;
-    final String? title = json['title'] as String?;
-    if (id == null || id.isEmpty || title == null || title.isEmpty) {
+  static String? _cleanPosterUrl(Object? value) {
+    if (value is! String) return null;
+    final String url = value.trim();
+    if (url.isEmpty) return null;
+    final Uri? uri = Uri.tryParse(url);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
       return null;
     }
+    return url;
+  }
+
+  static String? _stringOrNull(Object? value) {
+    if (value is! String) return null;
+    final String trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static double _doubleOrZero(Object? value) {
+    final double? parsed = switch (value) {
+      num n => n.toDouble(),
+      String s => double.tryParse(s.trim()),
+      _ => null,
+    };
+    if (parsed == null || !parsed.isFinite) return 0;
+    return parsed;
+  }
+
+  static int _intOrZero(Object? value) {
+    final int parsed = switch (value) {
+      num n => n.isFinite ? n.toInt() : 0,
+      String s =>
+        int.tryParse(s.trim()) ?? (double.tryParse(s.trim())?.toInt() ?? 0),
+      _ => 0,
+    };
+    return parsed < 0 ? 0 : parsed;
+  }
+
+  static int? _positiveIntOrNull(Object? value) {
+    final int parsed = _intOrZero(value);
+    return parsed > 0 ? parsed : null;
+  }
+
+  static List<String> _stringList(Object? value) {
+    if (value is! List) return <String>[];
+    return value
+        .whereType<String>()
+        .map((String e) => e.trim())
+        .where((String e) => e.isNotEmpty)
+        .toList();
+  }
+
+  /// Defensive parse (2.4.8): persisted/synced entries with
+  /// wrong-typed fields (string where a number belongs, a map
+  /// where a list belongs, …) used to throw on a direct cast and
+  /// take the whole synced library — or the Collection tab —
+  /// down with them. Bad fields now fall back to safe defaults;
+  /// only a missing id/title rejects the entry.
+  static Anime? fromJson(Map<String, dynamic> json) {
+    final String? id = _stringOrNull(json['id']);
+    final String? title =
+        _stringOrNull(json['title']) ?? _stringOrNull(json['romajiTitle']);
+    if (id == null || title == null) return null;
     return Anime(
       id: id,
       title: title,
-      rating: (json['rating'] as num?)?.toDouble() ?? 0,
-      year: (json['year'] as num?)?.toInt() ?? 0,
-      episodeCount: (json['episodeCount'] as num?)?.toInt() ?? 0,
-      genres:
-          (json['genres'] as List<dynamic>?)
-              ?.map((dynamic e) => e.toString())
-              .toList() ??
-          <String>[],
-      synopsis: json['synopsis'] as String? ?? '',
+      rating: _doubleOrZero(json['rating']).clamp(0.0, 5.0),
+      year: _intOrZero(json['year']),
+      episodeCount: _intOrZero(json['episodeCount']),
+      genres: _stringList(json['genres']),
+      synopsis: json['synopsis'] is String ? json['synopsis'] as String : '',
       gradient: const <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
-      posterUrl: json['posterUrl'] as String?,
-      anilistId: (json['anilistId'] as num?)?.toInt(),
-      malId: (json['malId'] as num?)?.toInt(),
-      currentEpisode: (json['currentEpisode'] as num?)?.toInt(),
-      minutesLeft: (json['minutesLeft'] as num?)?.toInt(),
-      isSaved: json['isSaved'] as bool? ?? false,
-      seasonNumber: (json['seasonNumber'] as num?)?.toInt(),
-      nextEpisode: (json['nextEpisode'] as num?)?.toInt(),
-      nextEpisodeIn: json['nextEpisodeIn'] as String?,
-      nextEpisodeAt: json['nextEpisodeAt'] as String?,
-      isMovie: json['isMovie'] as bool? ?? false,
-      romajiTitle: json['romajiTitle'] as String?,
-      synonyms:
-          (json['synonyms'] as List<dynamic>?)
-              ?.map((dynamic e) => e.toString())
-              .toList() ??
-          const <String>[],
+      posterUrl: _cleanPosterUrl(json['posterUrl']),
+      anilistId: _positiveIntOrNull(json['anilistId']),
+      malId: _positiveIntOrNull(json['malId']),
+      currentEpisode: _positiveIntOrNull(json['currentEpisode']),
+      minutesLeft: _positiveIntOrNull(json['minutesLeft']),
+      isSaved: json['isSaved'] == true,
+      seasonNumber: _positiveIntOrNull(json['seasonNumber']),
+      nextEpisode: _positiveIntOrNull(json['nextEpisode']),
+      nextEpisodeIn: _stringOrNull(json['nextEpisodeIn']),
+      nextEpisodeAt: _stringOrNull(json['nextEpisodeAt']),
+      isMovie: json['isMovie'] == true,
+      romajiTitle: _stringOrNull(json['romajiTitle']),
+      synonyms: _stringList(json['synonyms']),
     );
   }
 }

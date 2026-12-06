@@ -84,7 +84,13 @@ class _CachedPosterImageState extends State<CachedPosterImage> {
   }
 
   Future<void> _load() async {
-    final File? file = await _cache.getFile(widget.url);
+    File? file;
+    try {
+      file = await _cache.getFile(widget.url);
+    } catch (_) {
+      // A cache failure is a missing poster, never a crashed tile.
+      file = null;
+    }
     if (!mounted) return;
     if (file != null) {
       setState(() => _file = file);
@@ -92,9 +98,9 @@ class _CachedPosterImageState extends State<CachedPosterImage> {
     }
     // Failed: retry with backoff while this tile is visible.
     final List<Duration> delays = widget.retryDelays;
-    final Duration delay = delays[_attempt < delays.length
-        ? _attempt
-        : delays.length - 1];
+    if (delays.isEmpty) return;
+    final Duration delay =
+        delays[_attempt < delays.length ? _attempt : delays.length - 1];
     _attempt++;
     _retryTimer = Timer(delay, () {
       if (mounted) _load();
@@ -121,28 +127,26 @@ class _CachedPosterImageState extends State<CachedPosterImage> {
         fit: widget.fit,
         cacheWidth: widget.cacheWidth,
         gaplessPlayback: true,
-        frameBuilder: (
-          BuildContext context,
-          Widget child,
-          int? frame,
-          bool wasSynchronouslyLoaded,
-        ) {
-          if (wasSynchronouslyLoaded) return child;
-          return AnimatedOpacity(
-            opacity: frame == null ? 0 : 1,
-            duration: AppMotion.enter,
-            curve: AppMotion.enterCurve,
-            child: child,
-          );
-        },
-        errorBuilder: (
-          BuildContext context,
-          Object error,
-          StackTrace? stackTrace,
-        ) {
-          _reloadAfterBadFile();
-          return const SizedBox.shrink();
-        },
+        frameBuilder:
+            (
+              BuildContext context,
+              Widget child,
+              int? frame,
+              bool wasSynchronouslyLoaded,
+            ) {
+              if (wasSynchronouslyLoaded) return child;
+              return AnimatedOpacity(
+                opacity: frame == null ? 0 : 1,
+                duration: AppMotion.enter,
+                curve: AppMotion.enterCurve,
+                child: child,
+              );
+            },
+        errorBuilder:
+            (BuildContext context, Object error, StackTrace? stackTrace) {
+              _reloadAfterBadFile();
+              return const SizedBox.shrink();
+            },
       );
     }
     return widget.showShimmer

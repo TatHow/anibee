@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'app_shell.dart';
 import 'screens/lock_screen.dart';
 import 'services/app_services.dart';
+import 'services/error_log.dart';
 import 'services/provider_config.dart';
 import 'settings_store.dart';
 import 'theme.dart';
@@ -18,7 +19,22 @@ void main() async {
   // (release-mode default ErrorWidget is a plain grey box). Show
   // a readable dark fallback in the app's own colours instead;
   // the rest of the app (nav, other tabs) stays usable.
+  // 2.4.8: record the actual exception + stack (Settings →
+  // About → Last app error) before showing the fallback — in
+  // 2.4.7 the Collection throw reached the user as a bare
+  // "Something went wrong" with nothing to screenshot.
+  FlutterError.onError = (FlutterErrorDetails details) {
+    ErrorLog.record(details);
+    FlutterError.presentError(details);
+  };
+  WidgetsBinding.instance.platformDispatcher.onError =
+      (Object error, StackTrace stack) {
+        ErrorLog.record(FlutterErrorDetails(exception: error, stack: stack));
+        return true;
+      };
+  ErrorLog.load();
   ErrorWidget.builder = (FlutterErrorDetails details) {
+    ErrorLog.record(details);
     return Container(
       color: AppTheme.bgDark,
       alignment: Alignment.center,

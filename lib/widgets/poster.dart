@@ -27,21 +27,40 @@ class PosterArt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final String initials = anime.title
+    // 2.4.8 hostile-data hardening: blank titles, empty/one-colour
+    // gradients (LinearGradient asserts below two colours) and
+    // empty/invalid poster URLs must render the gradient fallback,
+    // never throw inside a Collection grid cell.
+    final String displayTitle = anime.displayTitle;
+    final String initials = displayTitle
         .split(RegExp(r'\s+'))
         .where((String w) => w.isNotEmpty)
         .take(2)
-        .map((String w) => w[0])
+        .map((String w) => String.fromCharCode(w.runes.first))
         .join()
         .toUpperCase();
-    final String? url = anime.posterUrl;
+    final String? rawUrl = anime.posterUrl?.trim();
+    final Uri? parsedUrl = rawUrl == null || rawUrl.isEmpty
+        ? null
+        : Uri.tryParse(rawUrl);
+    final String? url =
+        parsedUrl != null &&
+            (parsedUrl.scheme == 'http' || parsedUrl.scheme == 'https') &&
+            parsedUrl.host.isNotEmpty
+        ? rawUrl
+        : null;
+    final List<Color> gradientColors = switch (anime.gradient.length) {
+      0 => const <Color>[Color(0xFF3B2A6B), Color(0xFF120E24)],
+      1 => <Color>[anime.gradient.first, anime.gradient.first],
+      _ => anime.gradient,
+    };
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: anime.gradient,
+          colors: gradientColors,
         ),
       ),
       child: ClipRRect(
@@ -104,7 +123,7 @@ class PosterArt extends StatelessWidget {
                     ),
                   ),
                   child: Text(
-                    anime.title.toUpperCase(),
+                    displayTitle.toUpperCase(),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -178,7 +197,7 @@ class PosterCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    anime.title.toUpperCase(),
+                    anime.displayTitle.toUpperCase(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -189,7 +208,7 @@ class PosterCard extends StatelessWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (anime.currentEpisode != null) ...<Widget>[
+                  if ((anime.currentEpisode ?? 0) > 0) ...<Widget>[
                     const SizedBox(height: 6),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(2),
@@ -207,7 +226,7 @@ class PosterCard extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       'Ep ${anime.currentEpisode} • '
-                      '${anime.minutesLeft ?? 0}min left',
+                      '${(anime.minutesLeft ?? 0) < 0 ? 0 : anime.minutesLeft ?? 0}min left',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

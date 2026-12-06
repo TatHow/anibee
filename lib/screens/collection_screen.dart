@@ -44,20 +44,53 @@ class CollectionScreen extends StatefulWidget {
   /// (Static on the public widget, not the private State, so tests
   /// can reach it.)
   static List<Anime> mergeCatalogue(List<Anime> catalogue, List<Anime> synced) {
-    final Map<int, Anime> byAnilistId = <int, Anime>{};
+    // 2.4.8 root-cause fix: the same title can be remembered under
+    // two local ids ('gintama' from Home/catalogue and
+    // 'anilist-918' from Search/AniList sync) with the SAME
+    // AniList id. The old merge kept a map from AniList id to the
+    // catalogue OBJECT, replaced that object with the first synced
+    // copy, then looked the old object up with indexOf for the
+    // second copy — no longer in the list, indexOf returned -1,
+    // and out[-1] threw a RangeError that replaced the whole
+    // Collection tab with the error fallback (user screenshot
+    // 2026-12-06). Index-based dedupe by AniList id AND local id:
+    // every duplicate collapses onto the first slot, latest copy
+    // wins, and no lookup can miss.
     final List<Anime> out = <Anime>[];
+    final Map<int, int> indexByAnilistId = <int, int>{};
+    final Map<String, int> indexByLocalId = <String, int>{};
+
+    void upsert(Anime anime) {
+      final int? anilistId = anime.anilistId;
+      int? index;
+      if (anilistId != null) index = indexByAnilistId[anilistId];
+      index ??= indexByLocalId[anime.id];
+      if (index == null) {
+        index = out.length;
+        out.add(anime);
+      } else {
+        // Drop stale identity mappings for the replaced entry so a
+        // later duplicate cannot land on this slot by an old id.
+        final Anime replaced = out[index];
+        if (replaced.anilistId != null &&
+            replaced.anilistId != anilistId &&
+            indexByAnilistId[replaced.anilistId] == index) {
+          indexByAnilistId.remove(replaced.anilistId);
+        }
+        if (replaced.id != anime.id && indexByLocalId[replaced.id] == index) {
+          indexByLocalId.remove(replaced.id);
+        }
+        out[index] = anime;
+      }
+      if (anilistId != null) indexByAnilistId[anilistId] = index;
+      indexByLocalId[anime.id] = index;
+    }
+
     for (final Anime a in catalogue) {
-      out.add(a);
-      if (a.anilistId != null) byAnilistId[a.anilistId!] = a;
+      upsert(a);
     }
     for (final Anime s in synced) {
-      final int? id = s.anilistId;
-      if (id != null && byAnilistId.containsKey(id)) {
-        final int index = out.indexOf(byAnilistId[id]!);
-        out[index] = s;
-      } else if (!out.any((Anime a) => a.id == s.id)) {
-        out.add(s);
-      }
+      upsert(s);
     }
     return out;
   }

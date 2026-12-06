@@ -4,6 +4,7 @@ import '../widgets/motion.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:reicon_flutter/reicon_flutter.dart';
 import 'package:share_plus/share_plus.dart';
@@ -11,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_services.dart';
 import '../services/backup_service.dart';
+import '../services/error_log.dart';
 import '../services/oauth_service.dart';
 import '../services/provider_config.dart';
 import '../settings_store.dart';
@@ -1320,7 +1322,63 @@ class _SettingsAboutSectionState extends State<SettingsAboutSection> {
                   ),
                 ),
         ),
+        // 2.4.8 diagnostic: only present after an error was
+        // captured. Tapping shows the full exception + stack,
+        // selectable and copyable, so it can be screenshotted
+        // and sent back instead of a bare fallback message.
+        ValueListenableBuilder<String?>(
+          valueListenable: ErrorLog.lastError,
+          builder: (BuildContext context, String? error, Widget? _) {
+            if (error == null || error.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Column(
+              children: <Widget>[
+                const SettingsDivider(),
+                SettingsTile(
+                  title: 'Last app error',
+                  subtitle: 'Tap to view and copy the error details',
+                  leading: _tileIcon(Reicon.outline.infoCircle),
+                  showChevron: true,
+                  onTap: () => _showLastError(context, error),
+                ),
+              ],
+            );
+          },
+        ),
       ],
+    );
+  }
+
+  void _showLastError(BuildContext context, String error) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Last app error'),
+          content: SingleChildScrollView(
+            child: SelectableText(
+              error,
+              style: const TextStyle(fontSize: 12, height: 1.4),
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: error));
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop();
+                }
+              },
+              child: const Text('Copy'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1349,16 +1407,18 @@ class _TorrentCacheTileState extends State<_TorrentCacheTile> {
   }
 
   Future<void> _refresh() async {
-    final int bytes =
-        await widget.services.torrents.streamCacheSizeBytes(widget.store);
+    final int bytes = await widget.services.torrents.streamCacheSizeBytes(
+      widget.store,
+    );
     if (mounted) setState(() => _bytes = bytes);
   }
 
   Future<void> _clear() async {
     if (_clearing) return;
     setState(() => _clearing = true);
-    final int freed =
-        await widget.services.torrents.purgeStreamCache(widget.store);
+    final int freed = await widget.services.torrents.purgeStreamCache(
+      widget.store,
+    );
     if (!mounted) return;
     setState(() => _clearing = false);
     await _refresh();
@@ -1383,17 +1443,15 @@ class _TorrentCacheTileState extends State<_TorrentCacheTile> {
       subtitle: bytes == null
           ? 'Calculating…'
           : bytes == 0
-              ? 'Empty — streamed torrents delete automatically'
-              : '${formatBytes(bytes)} used by streamed torrents',
+          ? 'Empty — streamed torrents delete automatically'
+          : '${formatBytes(bytes)} used by streamed torrents',
       leading: ReiconIcon(
         Reicon.outline.trash,
         size: 18,
         color: isDark ? Colors.white : Theme.of(context).colorScheme.primary,
       ),
       trailing: TextButton(
-        onPressed: (_clearing || bytes == null || bytes == 0)
-            ? null
-            : _clear,
+        onPressed: (_clearing || bytes == null || bytes == 0) ? null : _clear,
         child: Text(_clearing ? 'Clearing…' : 'Clear cache'),
       ),
     );

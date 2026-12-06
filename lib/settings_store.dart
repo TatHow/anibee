@@ -668,22 +668,50 @@ class SettingsStore extends ChangeNotifier {
     removedFromLists =
         _prefs.getStringList('removed_lists')?.toSet() ?? <String>{};
     recentSearches = _prefs.getStringList('recent_searches') ?? <String>[];
+    // 2.4.8: Collection's persisted data parses PER ENTRY. One
+    // malformed progress/status/synced value used to throw (or
+    // discard the whole map) — with the user's real library that
+    // is exactly how a tab ends up on the error fallback. Bad
+    // entries are skipped; every good entry survives.
     final String? progressJson = _prefs.getString('progress_eps');
     if (progressJson != null) {
-      final Map<String, dynamic> decoded =
-          jsonDecode(progressJson) as Map<String, dynamic>;
-      progressEpisodes = decoded.map(
-        (String k, dynamic v) => MapEntry(k, (v as num).toInt()),
-      );
+      try {
+        final Object? decoded = jsonDecode(progressJson);
+        progressEpisodes = <String, int>{};
+        if (decoded is Map) {
+          for (final MapEntry<dynamic, dynamic> e in decoded.entries) {
+            final int? episode = switch (e.value) {
+              num n => n.isFinite ? n.toInt() : null,
+              String v => int.tryParse(v.trim()),
+              _ => null,
+            };
+            if (e.key is String && episode != null && episode > 0) {
+              progressEpisodes[e.key as String] = episode;
+            }
+          }
+        }
+      } catch (_) {
+        progressEpisodes = <String, int>{};
+      }
     }
     final String? listStatusJson = _prefs.getString('list_status');
     if (listStatusJson != null) {
       try {
-        final Map<String, dynamic> decoded =
-            jsonDecode(listStatusJson) as Map<String, dynamic>;
-        listStatus = decoded.map(
-          (String k, dynamic v) => MapEntry(k, v as String),
-        );
+        final Object? decoded = jsonDecode(listStatusJson);
+        listStatus = <String, String>{};
+        if (decoded is Map) {
+          for (final MapEntry<dynamic, dynamic> e in decoded.entries) {
+            if (e.key is String &&
+                e.value is String &&
+                const <String>{
+                  'watching',
+                  'finished',
+                  'plan',
+                }.contains(e.value)) {
+              listStatus[e.key as String] = e.value as String;
+            }
+          }
+        }
       } catch (_) {
         listStatus = <String, String>{};
       }
@@ -692,12 +720,26 @@ class SettingsStore extends ChangeNotifier {
     final String? syncedJson = _prefs.getString('synced_anime');
     if (syncedJson != null) {
       try {
-        final Map<String, dynamic> decoded =
-            jsonDecode(syncedJson) as Map<String, dynamic>;
+        final Object? decoded = jsonDecode(syncedJson);
         syncedAnime = <String, Anime>{};
-        for (final MapEntry<String, dynamic> e in decoded.entries) {
-          final Anime? anime = Anime.fromJson(e.value as Map<String, dynamic>);
-          if (anime != null) syncedAnime[e.key] = anime;
+        if (decoded is Map) {
+          for (final MapEntry<dynamic, dynamic> e in decoded.entries) {
+            if (e.value is! Map) continue;
+            final Anime? anime = Anime.fromJson(
+              Map<String, dynamic>.from(e.value as Map),
+            );
+            if (anime == null) continue;
+            // Collapse the same AniList title remembered under two
+            // local ids ('gintama' + 'anilist-918'): keep one
+            // entry, keyed by its own id. Duplicates here are
+            // what crashed Collection's merge (2.4.8).
+            if (anime.anilistId != null) {
+              syncedAnime.removeWhere(
+                (String _, Anime other) => other.anilistId == anime.anilistId,
+              );
+            }
+            syncedAnime[anime.id] = anime;
+          }
         }
       } catch (_) {
         syncedAnime = <String, Anime>{};
@@ -1147,6 +1189,16 @@ class SettingsStore extends ChangeNotifier {
   /// (holding the object) showed "To Be Watched". setListStatus /
   /// toggleSaved now remember the title on save.
   Future<void> _rememberAnime(Anime anime) async {
+    // 2.4.8: one entry per AniList title — remembering the same
+    // title from another entry point under a different local id
+    // must replace, not accumulate (duplicates crashed the
+    // Collection merge).
+    if (anime.anilistId != null) {
+      syncedAnime.removeWhere(
+        (String key, Anime other) =>
+            key != anime.id && other.anilistId == anime.anilistId,
+      );
+    }
     syncedAnime[anime.id] = anime;
     await _prefs.setString(
       'synced_anime',
@@ -1384,7 +1436,8 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setDownloadStatus(String key, String status) async {    downloadStatus[key] = status;
+  Future<void> setDownloadStatus(String key, String status) async {
+    downloadStatus[key] = status;
     if (status == 'downloaded') {
       downloadProgress[key] = 1.0;
     }
@@ -1610,7 +1663,11 @@ class SettingsStore extends ChangeNotifier {
       return null;
     }
     final String? explicit = listStatus[key] ?? listStatus[anime.id];
-    if (explicit != null) return explicit;
+    if (explicit == 'watching' ||
+        explicit == 'finished' ||
+        explicit == 'plan') {
+      return explicit;
+    }
     final int? ep = progressEpisodes[key] ?? progressEpisodes[anime.id];
     if (ep != null || anime.currentEpisode != null) return 'watching';
     if (savedIds.contains(key) || savedIds.contains(anime.id)) {
@@ -1742,8 +1799,17 @@ class SettingsStore extends ChangeNotifier {
         data['syncedAnime'] as Map<String, dynamic>? ?? <String, dynamic>{};
     syncedAnime = <String, Anime>{};
     for (final MapEntry<String, dynamic> e in synced.entries) {
-      final Anime? anime = Anime.fromJson(e.value as Map<String, dynamic>);
-      if (anime != null) syncedAnime[e.key] = anime;
+      if (e.value is! Map) continue;
+      final Anime? anime = Anime.fromJson(
+        Map<String, dynamic>.from(e.value as Map),
+      );
+      if (anime == null) continue;
+      if (anime.anilistId != null) {
+        syncedAnime.removeWhere(
+          (String _, Anime other) => other.anilistId == anime.anilistId,
+        );
+      }
+      syncedAnime[anime.id] = anime;
     }
     await _prefs.setString(
       'synced_anime',

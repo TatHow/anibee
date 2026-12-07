@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const version = "anibee-engine/1.4.0 (anacrolix/torrent v1.64.0)"
+const version = "anibee-engine/1.4.1 (anacrolix/torrent v1.64.0)"
 
 // Version returns the engine version string.
 func Version() string { return version }
@@ -51,13 +51,19 @@ const metadataTimeout = 90 * time.Second
 // that gets raised piece priority on add, so playback can start before
 // the reader's own readahead priorities take over. headPieceCount
 // widens it for large-piece torrents (see there).
-var headPriorityBytes int64 = 16 << 20 // var for tests
+var headPriorityBytes int64 = 32 << 20 // var for tests
 
-// streamReadahead is the reader readahead for /stream. 32 MiB (2.4.2,
-// was 16): a wider playhead window keeps more pieces in flight from
-// the connected seeders instead of collapsing throughput onto the
-// few pieces immediately ahead of the player.
-const streamReadahead = 64 << 20
+// streamReadahead is the reader readahead for /stream. 64 MiB
+// (2.4.2, was 16): a wider playhead window keeps more pieces in
+// flight from the connected seeders instead of collapsing
+// throughput onto the few pieces immediately ahead of the
+// player. 128 MiB (2.4.10, user: speed "800.900kb sirf"): with
+// a 64 MiB window the fetch frontier filled quickly and then
+// only refilled at playback bitrate, so average speed sat at
+// ~800-900 KB/s even on a healthy swarm; a wider window keeps
+// the swarm pulling at full rate far ahead of the playhead
+// (still inside the 160 MiB ahead-protection + 256 MiB RAM cap).
+const streamReadahead = 128 << 20
 
 // Torrent modes (2.4.6). The mode decides the selected file's base
 // piece priority AND (2.4.9) its storage:
@@ -231,14 +237,26 @@ func newClientConfig(dataDir string) *torrent.ClientConfig {
 	// Seanime forces DisableIPv6 on iOS/Android; see the 2.4.2 note
 	// above. IPv4 DHT/trackers/PEX carry discovery on the phone.
 	cfg.DisableIPv6 = true
-	// One active torrent at a time, so the extra sockets stay
-	// bounded; a phone handles 80 established conns fine.
-	cfg.EstablishedConnsPerTorrent = 80
-	cfg.HalfOpenConnsPerTorrent = 40
-	cfg.TotalHalfOpenConns = 160
-	cfg.TorrentPeersHighWater = 500
-	cfg.TorrentPeersLowWater = 50
-	cfg.DialRateLimiter = rate.NewLimiter(20, 20)
+	// 2.4.10 (user: list pe "200 seeder dikhrha", download pe
+	// sirf "10-13 seeder" + ekdam slow): tracker swarm count is
+	// not connected count — most listed peers are unreachable
+	// (NAT/firewall) or never answer, so the client must churn
+	// through far more candidates, faster, to land on the good
+	// seeders. Limits raised (still phone-safe: two torrents max
+	// in practice — stream + prefetch — and prefetch now yields
+	// while the stream frontier is fetching):
+	//   - EstablishedConnsPerTorrent 80→120: a 200-seeder swarm
+	//     should hold far more than 10-13 seeder connections.
+	//   - Half-open 40/160→80/240 + dial rate 20→40/s: reach
+	//     candidates before the head-gate timeouts, not after.
+	//   - Peers high/low water 500/50→1000/100: keep a deeper
+	//     candidate pool from trackers/DHT/PEX to dial from.
+	cfg.EstablishedConnsPerTorrent = 120
+	cfg.HalfOpenConnsPerTorrent = 80
+	cfg.TotalHalfOpenConns = 240
+	cfg.TorrentPeersHighWater = 1000
+	cfg.TorrentPeersLowWater = 100
+	cfg.DialRateLimiter = rate.NewLimiter(40, 40)
 	cfg.StealRequestGrace = time.Second
 	cfg.MaxUnverifiedBytes = 128 << 20
 	cfg.PieceHashersPerTorrent = 4
@@ -252,7 +270,7 @@ func newClientConfig(dataDir string) *torrent.ClientConfig {
 	// seek-back with nobody to re-download from.
 	cfg.DropMutuallyCompletePeers = false
 	cfg.DownloadRateLimiter = nil // unlimited
-	cfg.HTTPUserAgent = "anibee-engine/1.4.0"
+	cfg.HTTPUserAgent = "anibee-engine/1.4.1"
 	// Respect HTTP_PROXY/HTTPS_PROXY env for tracker announces and web
 	// seeds. Absent on iOS (direct connections there); present in dev/CI
 	// environments that only allow proxied egress.
@@ -335,6 +353,9 @@ type entry struct {
 	// Highest piece index whose explicit priority has been
 	// cleared behind the playhead (memory modes).
 	clearedThrough int
+	// 2.4.10: prefetch currently yielding bandwidth to a
+	// fetching stream (window priorities dropped to None).
+	prefetchYielding bool
 
 	// download-speed sampling (from Stats().BytesReadData deltas)
 	lastReadBytes int64
@@ -688,7 +709,89 @@ func (e *entry) maintainMemory(t *torrent.Torrent, mem *memStore, done chan stru
 			t.Piece(index).UpdateCompletion()
 		}
 		e.clearPrioritiesBehind(t)
+		e.updatePrefetchYield(t)
 	}
+}
+
+// streamFetching reports whether this entry is a stream whose
+// frontier is still pulling hard: active, not complete, and
+// its RAM window not yet full. Once the window fills, fetching
+// drops to playback bitrate and spare bandwidth exists.
+func (e *entry) streamFetching() bool {
+	e.mu.Lock()
+	mode, t, paused, mem := e.mode, e.t, e.paused, e.mem
+	fileSize, pieceLength := e.fileSize, e.pieceLength
+	ever := int64(len(e.everPieces)) * pieceLength
+	e.mu.Unlock()
+	if mode != modeStream || t == nil || paused {
+		return false
+	}
+	if fileSize > 0 && ever >= fileSize*99/100 {
+		return false // effectively complete
+	}
+	if mem == nil || mem.isSpilled() {
+		return true // disk-backed stream: no window to fill
+	}
+	return mem.memoryBytes() < mem.capBytes*9/10
+}
+
+// shouldYieldPrefetch is the pure predicate: a prefetch yields
+// while any OTHER entry's stream frontier is fetching.
+func shouldYieldPrefetch(selfMode string, othersFetching bool) bool {
+	return selfMode == modePrefetch && othersFetching
+}
+
+// updatePrefetchYield (2.4.10): next-episode prefetch must not
+// compete with current playback for bandwidth (user: speed
+// 800-900 KB/s + slow on a 200-seeder swarm — prefetch was
+// pulling its 160 MiB head window at the same time). While a
+// stream frontier is fetching, the prefetch window's piece
+// priorities drop to None (connections/metadata stay); when
+// the stream window fills, completes, pauses or goes away,
+// the window priorities come back and prefetch uses the spare
+// bandwidth. Promotion to stream re-applies priorities anyway.
+func (e *entry) updatePrefetchYield(t *torrent.Torrent) {
+	e.mu.Lock()
+	mode, selected, pieceLength, yielding := e.mode, e.selected, e.pieceLength, e.prefetchYielding
+	e.mu.Unlock()
+	if mode != modePrefetch || selected == nil || pieceLength <= 0 {
+		return
+	}
+	othersFetching := false
+	global.Lock()
+	srv := global.srv
+	global.Unlock()
+	if srv != nil {
+		srv.mu.Lock()
+		entries := make([]*entry, 0, len(srv.entries))
+		for _, other := range srv.entries {
+			if other != e {
+				entries = append(entries, other)
+			}
+		}
+		srv.mu.Unlock()
+		for _, other := range entries {
+			if other.streamFetching() {
+				othersFetching = true
+				break
+			}
+		}
+	}
+	yield := shouldYieldPrefetch(mode, othersFetching)
+	if yield == yielding {
+		return
+	}
+	if yield {
+		for p := range selected.Pieces() {
+			p.SetPriority(torrent.PiecePriorityNone)
+		}
+	} else {
+		prioritizePrefetchWindow(selected, pieceLength)
+		prioritizeHead(selected, pieceLength)
+	}
+	e.mu.Lock()
+	e.prefetchYielding = yield
+	e.mu.Unlock()
 }
 
 // clearPrioritiesBehind drops explicit piece priorities for
@@ -892,6 +995,7 @@ func prioritizePrefetchWindow(f *torrent.File, pieceLength int64) {
 func (e *entry) setMode(mode string) error {
 	e.mu.Lock()
 	e.mode = mode
+	e.prefetchYielding = false
 	t, selected, pieceLength, mem, downloadDir := e.t, e.selected, e.pieceLength, e.mem, e.downloadDir
 	e.mu.Unlock()
 	if mem != nil && !mem.isSpilled() {

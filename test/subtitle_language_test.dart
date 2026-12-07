@@ -40,7 +40,10 @@ void main() {
     test('missing language falls back to English, then first', () {
       // Hindi requested, only Arabic + English present -> English.
       expect(
-        pickSubtitleTrack(<SubtitleTrack>[track('Arabic'), track('English')], 'hi')?.title,
+        pickSubtitleTrack(<SubtitleTrack>[
+          track('Arabic'),
+          track('English'),
+        ], 'hi')?.title,
         'English',
       );
       // English requested, only Arabic present -> first track.
@@ -56,6 +59,61 @@ void main() {
 
     test('empty list returns null', () {
       expect(pickSubtitleTrack(<SubtitleTrack>[], 'auto'), isNull);
+    });
+  });
+
+  group('embeddedSubtitleChoice (2.4.10 torrent MKV)', () {
+    SubtitleTrack track(String label) =>
+        SubtitleTrack.uri('https://example.com/$label.vtt', title: label);
+
+    final List<SubtitleTrack> embedded = <SubtitleTrack>[
+      track('Japanese'),
+      track('English'),
+    ];
+
+    test('stale sid=no from previous episode selects English', () {
+      expect(embeddedSubtitleChoice(embedded, 'auto', 'no')?.title, 'English');
+    });
+
+    test('stale external id selects by preference', () {
+      expect(
+        embeddedSubtitleChoice(
+          embedded,
+          'auto',
+          'https://old.example.com/en.vtt',
+        )?.title,
+        'English',
+      );
+    });
+
+    test('mpv auto-picked wrong language is corrected once', () {
+      expect(
+        embeddedSubtitleChoice(embedded, 'auto', embedded.first.id)?.title,
+        'English',
+      );
+    });
+
+    test('already on preferred track leaves selection alone', () {
+      expect(
+        embeddedSubtitleChoice(embedded, 'auto', embedded.last.id),
+        isNull,
+      );
+    });
+
+    test('off turns subtitles off', () {
+      expect(embeddedSubtitleChoice(embedded, 'off', 'auto')?.id, 'no');
+      expect(embeddedSubtitleChoice(embedded, 'off', 'no'), isNull);
+    });
+
+    test('no embedded tracks yet waits (null)', () {
+      expect(
+        embeddedSubtitleChoice(
+          <SubtitleTrack>[SubtitleTrack.auto(), SubtitleTrack.no()],
+          'auto',
+          'no',
+        ),
+        isNull,
+      );
     });
   });
 
@@ -143,30 +201,33 @@ void main() {
       );
     });
 
-    test('returns only Arabic when no English exists for the episode', () async {
-      final MockClient client = MockClient((http.Request request) async {
-        return http.Response(
-          justAnimeBody(<Map<String, String>>[
-            <String, String>{
-              'label': 'Arabic',
-              'file': 'https://cdn.example.com/ar.vtt',
-            },
-          ]),
-          200,
+    test(
+      'returns only Arabic when no English exists for the episode',
+      () async {
+        final MockClient client = MockClient((http.Request request) async {
+          return http.Response(
+            justAnimeBody(<Map<String, String>>[
+              <String, String>{
+                'label': 'Arabic',
+                'file': 'https://cdn.example.com/ar.vtt',
+              },
+            ]),
+            200,
+          );
+        });
+        final MiruroResolver resolver = MiruroResolver(client: client);
+        final List<SubtitleInfo> subs = await resolver.fetchSubtitlesOnly(
+          anime: anime(),
+          episodeNumber: 1,
         );
-      });
-      final MiruroResolver resolver = MiruroResolver(client: client);
-      final List<SubtitleInfo> subs = await resolver.fetchSubtitlesOnly(
-        anime: anime(),
-        episodeNumber: 1,
-      );
-      expect(subs, hasLength(1));
-      expect(subs.first.label, 'Arabic');
-      expect(
-        subs.any((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label)),
-        isFalse,
-      );
-    });
+        expect(subs, hasLength(1));
+        expect(subs.first.label, 'Arabic');
+        expect(
+          subs.any((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label)),
+          isFalse,
+        );
+      },
+    );
 
     test('dedupes the same track across megaplay and animegg', () async {
       final MockClient client = MockClient((http.Request request) async {

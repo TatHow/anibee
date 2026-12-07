@@ -1019,15 +1019,18 @@ class TorrentService {
     final int generation = ++_prefetchGeneration;
     bool stale() => generation != _prefetchGeneration;
     // Current playback keeps priority: only start once it is
-    // complete or comfortably ahead (16 MiB downloaded / 8 MiB
-    // contiguous head / 10% in). At MB/s speeds that is seconds.
+    // complete or comfortably ahead (32 MiB contiguous head /
+    // 25% ever-downloaded). 2.4.10: the old gate (16 MiB / 8 MiB
+    // head / 10%) let prefetch compete with the stream frontier
+    // almost immediately (user: 800-900 KB/s, ekdam slow); the
+    // engine also yields prefetch priorities while the stream
+    // window is filling. A 24-minute episode still leaves
+    // plenty of time to fetch the next head window.
     while (!stale()) {
       final TorrentSession? active = activeSession.value;
       if (active == null || active.isComplete) break;
       final TorrentProgress p = active.progress.value;
-      if (p.downloadedBytes >= 16 * 1024 * 1024 ||
-          active.headBytes >= 8 * 1024 * 1024 ||
-          p.fraction >= 0.1) {
+      if (active.headBytes >= 32 * 1024 * 1024 || p.everFraction >= 0.25) {
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -1510,6 +1513,8 @@ class TorrentService {
       bytesDone: p.downloadedBytes,
       bytesTotal: session.fileSize,
       peers: p.peers,
+      seeders: p.seedersConnected,
+      leechers: p.leechersConnected,
     );
     await store.setDownloadStatus(
       key,
@@ -1539,6 +1544,8 @@ class TorrentService {
       bytesDone: p.downloadedBytes,
       bytesTotal: p.totalBytes,
       peers: p.peers,
+      seeders: p.seedersConnected,
+      leechers: p.leechersConnected,
     );
   }
 

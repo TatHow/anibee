@@ -86,6 +86,44 @@ SubtitleTrack pickDefaultSubtitleTrack(List<SubtitleTrack> tracks) {
   return pickSubtitleTrack(tracks, 'auto') ?? tracks.first;
 }
 
+/// 2.4.10: embedded-track auto-selection for streams with NO
+/// external subtitles (torrent MKV): which track to select once
+/// mpv reports the file's own subtitle tracks, given the user's
+/// language preference and the currently selected track id.
+/// Returns null to leave selection untouched (user already picked
+/// a specific track in the panel). Torrent playback previously
+/// never selected anything here: a stale sid=no (or an external
+/// track id) from the previous online episode stuck, so embedded
+/// subtitles silently never showed (user: "subtitle vi acchese
+/// kaam nahi kar rha" on torrent). Pure — unit-tested.
+SubtitleTrack? embeddedSubtitleChoice(
+  List<SubtitleTrack> tracks,
+  String language,
+  String currentId,
+) {
+  final List<SubtitleTrack> embedded = tracks
+      .where((SubtitleTrack t) => t.id != 'auto' && t.id != 'no')
+      .toList();
+  if (embedded.isEmpty) return null;
+  // A specific track is already selected (user picked it, or mpv
+  // auto-selected a default) — only override when that selection
+  // is not one of this file's tracks (stale external id).
+  final bool currentIsEmbedded = embedded.any(
+    (SubtitleTrack t) => t.id == currentId,
+  );
+  if (currentIsEmbedded && language != 'off') {
+    // mpv's auto pick may be the wrong language (e.g. a forced
+    // or first track); still apply the preference once.
+    final SubtitleTrack? preferred = pickSubtitleTrack(embedded, language);
+    if (preferred == null || preferred.id == currentId) return null;
+    return preferred;
+  }
+  if (language == 'off') {
+    return currentId == 'no' ? null : SubtitleTrack.no();
+  }
+  return pickSubtitleTrack(embedded, language);
+}
+
 /// The ONE libmpv player shared by the Detail screen and the full
 /// player screen — same engine, same Player instance, handed between
 /// the two Video widgets.
@@ -207,6 +245,13 @@ class TrailerPlayer extends ChangeNotifier {
   /// Preferred subtitle language for the loaded stream ('auto' |
   /// 'en' | 'hi' | 'ar' | 'off') — kept so retry() re-applies it.
   String _subtitleLanguage = 'auto';
+
+  /// 2.4.10: one-shot embedded-subtitle auto-selection for
+  /// streams with no external subtitles (torrent MKV) — watches
+  /// mpv's track list after load and applies the language
+  /// preference to the file's own tracks (see
+  /// [embeddedSubtitleChoice]).
+  StreamSubscription<Tracks>? _embeddedSubSub;
 
   /// Subtitle tracks of the loaded stream (incl. externally fetched
   /// ones added via [addExternalSubtitle]) — the player sheet merges
@@ -361,6 +406,8 @@ class TrailerPlayer extends ChangeNotifier {
     }
     _streamSubtitles = byLabel.values.toList();
     _loadError = null;
+    unawaited(_embeddedSubSub?.cancel());
+    _embeddedSubSub = null;
     _pendingErrorTimer?.cancel();
     _pendingErrorTimer = null;
     _pendingErrorText = null;
@@ -400,11 +447,16 @@ class TrailerPlayer extends ChangeNotifier {
             // two together stay jetsam-safe on smaller iPhones.
             ('demuxer-max-bytes', '${160 * 1024 * 1024}'),
             ('demuxer-max-back-bytes', '${32 * 1024 * 1024}'),
-            ('demuxer-readahead-secs', '60'),
+            // 2.4.10: readahead 60→240s (cache-secs 120→240) —
+            // at 60s mpv stopped reading ahead quickly, the
+            // engine window filled, and fetching collapsed to
+            // playback bitrate (~800-900 KB/s) on healthy
+            // swarms. Byte caps above still bound RAM.
+            ('demuxer-readahead-secs', '240'),
             ('cache-pause', 'yes'),
             ('cache-pause-wait', '5'),
             ('cache-pause-initial', 'yes'),
-            ('cache-secs', '120'),
+            ('cache-secs', '240'),
             ('demuxer-seekable-cache', 'yes'),
             ('hr-seek', 'yes'),
             (
@@ -447,6 +499,15 @@ class TrailerPlayer extends ChangeNotifier {
         } catch (_) {
           // Subtitles are best-effort; playback continues without them.
         }
+      } else {
+        // 2.4.10: no external subtitles (torrent MKV) — the
+        // file's embedded tracks must be auto-selected by
+        // language preference. Before this, nothing was selected
+        // here and a stale sid=no / external id from the
+        // previous episode stuck, so torrent subtitles silently
+        // never showed. Reset to auto first, then apply the
+        // preference when mpv reports the embedded tracks.
+        _armEmbeddedSubtitleSelection(generation, subtitleLanguage);
       }
     } catch (e) {
       // 0.2.27: a stale load's failure is not this screen's
@@ -457,6 +518,47 @@ class TrailerPlayer extends ChangeNotifier {
       _loaded = false;
     }
     notifyListeners();
+  }
+
+  /// 2.4.10: apply the subtitle language preference to the
+  /// file's embedded tracks (torrent MKV with no external
+  /// subtitles). One-shot per load: fires on the first track
+  /// list that actually carries subtitle tracks, then cancels
+  /// — later manual panel selections are never fought.
+  void _armEmbeddedSubtitleSelection(int generation, String language) {
+    unawaited(_embeddedSubSub?.cancel());
+    _embeddedSubSub = null;
+    Future<void> apply(List<SubtitleTrack> tracks) async {
+      if (generation != _loadGeneration) return;
+      final SubtitleTrack? choice = embeddedSubtitleChoice(
+        tracks,
+        language,
+        _player.state.track.subtitle.id,
+      );
+      if (choice == null) {
+        // No embedded tracks yet (or nothing to change): keep
+        // waiting only while the track list is still empty of
+        // subtitles; once tracks exist the choice is final.
+        final bool hasEmbedded = tracks.any(
+          (SubtitleTrack t) => t.id != 'auto' && t.id != 'no',
+        );
+        if (!hasEmbedded) return;
+      }
+      unawaited(_embeddedSubSub?.cancel());
+      _embeddedSubSub = null;
+      if (choice == null) return;
+      try {
+        await _player.setSubtitleTrack(choice);
+      } catch (_) {
+        // Best-effort; playback continues without subtitles.
+      }
+    }
+
+    // Tracks may already be known (fast local/loopback open).
+    unawaited(apply(_player.state.tracks.subtitle));
+    _embeddedSubSub = _player.stream.tracks.listen(
+      (Tracks tracks) => unawaited(apply(tracks.subtitle)),
+    );
   }
 
   /// Add an externally fetched subtitle (e.g. English fetched when

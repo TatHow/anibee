@@ -13,9 +13,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 0.2.25: recent searches on the Search screen. Only searches
 /// the user actually SUBMITTED count — not keystrokes. The store
 /// unit tests cover add / dedupe / cap / persist / remove /
-/// clear. 2.4: the recents SECTION is gone from the UI (suggestions
-/// only while typing) — the widget tests now assert the section
-/// never appears, and that submitting still records the term.
+/// clear. 2.4 dropped the recents SECTION from the UI while the
+/// store kept recording (user 2.4.10: "pehela search liya huwa
+/// nahi dikhrha search section pe") — the section is restored:
+/// shown on the empty-query state, tap re-runs, X removes one,
+/// Clear all empties it.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -23,9 +25,9 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
-      (MethodCall methodCall) async => null,
-    );
+          const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+          (MethodCall methodCall) async => null,
+        );
   });
 
   group('store', () {
@@ -37,8 +39,7 @@ void main() {
       expect(store.recentSearches, <String>['Bleach', 'Naruto']);
     });
 
-    test('re-searching moves the term to the top (case-insensitive)',
-        () async {
+    test('re-searching moves the term to the top (case-insensitive)', () async {
       final SettingsStore store = await SettingsStore.load();
       await store.clearRecentSearches();
       await store.addRecentSearch('Naruto');
@@ -96,19 +97,23 @@ void main() {
       return MockClient((http.Request req) async {
         if (req.url.host == 'kitsu.io') {
           return http.Response.bytes(
-            utf8.encode(jsonEncode(<String, dynamic>{
-              'data': <dynamic>[],
-              'included': <dynamic>[],
-            })),
+            utf8.encode(
+              jsonEncode(<String, dynamic>{
+                'data': <dynamic>[],
+                'included': <dynamic>[],
+              }),
+            ),
             200,
           );
         }
         return http.Response.bytes(
-          utf8.encode(jsonEncode(<String, dynamic>{
-            'data': <String, dynamic>{
-              'Page': <String, dynamic>{'media': <dynamic>[]},
-            },
-          })),
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'data': <String, dynamic>{
+                'Page': <String, dynamic>{'media': <dynamic>[]},
+              },
+            }),
+          ),
           200,
         );
       });
@@ -140,22 +145,64 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('2.4: no recents section even with saved terms',
-        (tester) async {
+    testWidgets('2.4.10: recents section shows saved terms', (tester) async {
       final SettingsStore store = await seededStore();
       await pumpSearchWith(tester, store);
-      expect(find.text('Recent searches'), findsNothing);
-      expect(find.text('Clear all'), findsNothing);
-      // The terms are still recorded in the store — just never
-      // shown on the search home state any more.
-      expect(store.recentSearches, <String>['Bleach', 'Naruto']);
+      expect(find.text('RECENT SEARCHES'), findsOneWidget);
+      expect(find.text('Clear all'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('recent-Bleach')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('recent-Naruto')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('tapping a recent search re-runs it', (tester) async {
+      final SettingsStore store = await seededStore();
+      await pumpSearchWith(tester, store);
+      await tester.tap(find.byKey(const ValueKey<String>('recent-Naruto')));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      // Field filled with the term, section hidden while a query
+      // is active, and the term moved to the top of history.
+      final TextField field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, 'Naruto');
+      expect(find.text('RECENT SEARCHES'), findsNothing);
+      expect(store.recentSearches.first, 'Naruto');
+    });
+
+    testWidgets('X removes one term, Clear all empties the section', (
+      tester,
+    ) async {
+      final SettingsStore store = await seededStore();
+      await pumpSearchWith(tester, store);
+      // Per-item X on the Bleach row.
+      final Finder bleachRow = find.byKey(
+        const ValueKey<String>('recent-Bleach'),
+      );
+      await tester.tap(
+        find.descendant(
+          of: bleachRow,
+          matching: find.byIcon(Icons.close_rounded),
+        ),
+      );
+      await tester.pump();
+      expect(store.recentSearches, <String>['Naruto']);
+      expect(bleachRow, findsNothing);
+      await tester.tap(find.text('Clear all'));
+      await tester.pump();
+      expect(store.recentSearches, isEmpty);
+      expect(find.text('RECENT SEARCHES'), findsNothing);
     });
 
     testWidgets('no section when there is no history', (tester) async {
       final SettingsStore store = await SettingsStore.load();
       await store.clearRecentSearches();
       await pumpSearchWith(tester, store);
-      expect(find.text('Recent searches'), findsNothing);
+      expect(find.text('RECENT SEARCHES'), findsNothing);
     });
 
     testWidgets('submitting a search records it', (tester) async {

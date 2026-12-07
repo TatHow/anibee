@@ -127,7 +127,7 @@ void main() {
     // grid. Suggestions appear only once the user types.
     expect(find.text('Trending now'), findsNothing);
     expect(find.text('SUGGESTIONS'), findsNothing);
-    expect(find.text('Recent searches'), findsNothing);
+    expect(find.text('RECENT SEARCHES'), findsNothing);
     expect(find.byType(InkWell), findsWidgets); // genre chips etc.
   });
 
@@ -373,6 +373,6 @@ void main() {
     );
     expect(find.text('Trending now'), findsNothing);
     expect(find.text('SUGGESTIONS'), findsNothing);
-    expect(find.text('Recent searches'), findsNothing);
+    expect(find.text('RECENT SEARCHES'), findsNothing);
   });
 }

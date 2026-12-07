@@ -1206,7 +1206,11 @@ class _TorrentRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${result.source} · ${result.seeders} seeders · '
+                    // 2.4.10: swarm count, labelled as such — the
+                    // connected count during download is a
+                    // different (smaller) number (user: list pe
+                    // 200 seeder, download pe 10-13).
+                    '${result.source} · ${result.seeders} seeders in swarm · '
                     '${result.leechers} leechers · ${result.sizeLabel}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -1293,6 +1297,8 @@ class _TitleDownload {
     required this.fraction,
     required this.speedBps,
     required this.paused,
+    this.seeders,
+    this.leechers,
   });
 
   /// 'EP 7' for series, 'Movie' for movies.
@@ -1300,6 +1306,11 @@ class _TitleDownload {
   final double fraction;
   final double speedBps;
   final bool paused;
+
+  /// Connected seeders/leechers for torrent downloads (2.4.10),
+  /// shown next to the live speed.
+  final int? seeders;
+  final int? leechers;
 }
 
 /// Find an active download for [anime] in the store, if any.
@@ -1328,6 +1339,8 @@ _TitleDownload? _findActiveTitleDownload({
         fraction: fraction,
         speedBps: store.downloadSpeedBps[key] ?? 0,
         paused: paused,
+        seeders: store.downloadSeeders[key],
+        leechers: store.downloadLeechers[key],
       );
     }
   }
@@ -1379,9 +1392,7 @@ class _TitleDownloadProgress extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge(
-        <Listenable>[store, torrents.activeSession],
-      ),
+      animation: Listenable.merge(<Listenable>[store, torrents.activeSession]),
       builder: (BuildContext context, Widget? _) {
         final _TitleDownload? dl = _findActiveTitleDownload(
           anime: anime,
@@ -1394,17 +1405,18 @@ class _TitleDownloadProgress extends StatelessWidget {
             : 'Downloading — ${dl.label}';
         final String sub = dl.paused
             ? 'Paused'
-            : dl.speedBps > 0
-            ? '${formatSize(dl.speedBps.round())}/s'
-            : 'Downloading…';
+            : <String>[
+                if (dl.seeders != null)
+                  '${dl.seeders} seeders · ${dl.leechers ?? 0} leechers',
+                dl.speedBps > 0
+                    ? '${formatSize(dl.speedBps.round())}/s'
+                    : 'Downloading…',
+              ].join(' · ');
         return Padding(
           padding: padding,
           child: RepaintBoundary(
             child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 12,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               decoration: BoxDecoration(
                 color: cardColor,
                 borderRadius: BorderRadius.circular(14),
@@ -1415,11 +1427,7 @@ class _TitleDownloadProgress extends StatelessWidget {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      Icon(
-                        Icons.download_rounded,
-                        size: 16,
-                        color: accent,
-                      ),
+                      Icon(Icons.download_rounded, size: 16, color: accent),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
@@ -1450,21 +1458,17 @@ class _TitleDownloadProgress extends StatelessWidget {
                       tween: Tween<double>(end: dl.fraction.clamp(0.0, 1.0)),
                       duration: const Duration(milliseconds: 500),
                       curve: Curves.linear,
-                      builder:
-                          (BuildContext context, double value, Widget? _) {
-                            return LinearProgressIndicator(
-                              value: value,
-                              minHeight: 4,
-                              backgroundColor:
-                                  Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? AppTheme.trackDark
-                                  : AppTheme.trackLight,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                accent,
-                              ),
-                            );
-                          },
+                      builder: (BuildContext context, double value, Widget? _) {
+                        return LinearProgressIndicator(
+                          value: value,
+                          minHeight: 4,
+                          backgroundColor:
+                              Theme.of(context).brightness == Brightness.dark
+                              ? AppTheme.trackDark
+                              : AppTheme.trackLight,
+                          valueColor: AlwaysStoppedAnimation<Color>(accent),
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -1627,9 +1631,10 @@ class _ActiveSessionCard extends StatelessWidget {
                 Text(
                   p.complete
                       ? '100% · ${session.result.sizeLabel}'
-                      : '${p.percentLabel} · ${p.speedLabel} · '
+                      : '${p.percentLabel} · '
                             '${p.seedersConnected} seeders · '
-                            '${p.leechersConnected} leechers',
+                            '${p.leechersConnected} leechers · '
+                            '${p.speedLabel}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: secondaryText, fontSize: 12),

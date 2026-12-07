@@ -180,8 +180,8 @@ void main() {
       findsOneWidget,
     );
     // 0.2.41: rows show leechers next to seeders.
-    expect(find.text('Nyaa · 12 seeders · 1 leechers · 3.1 GiB'), findsOneWidget);
-    expect(find.text('Nyaa · 42 seeders · 3 leechers · 1.4 GiB'), findsOneWidget);
+    expect(find.text('Nyaa · 12 seeders in swarm · 1 leechers · 3.1 GiB'), findsOneWidget);
+    expect(find.text('Nyaa · 42 seeders in swarm · 3 leechers · 1.4 GiB'), findsOneWidget);
     // 0-seeder 720p hidden by default.
     expect(find.text('720p'), findsNothing);
     expect(find.text('P2P · no debrid'), findsOneWidget);
@@ -215,7 +215,7 @@ void main() {
     await tester.tap(find.text('Show dead torrents (0 seeders)'));
     await tester.pumpAndSettle();
     expect(find.text('720p'), findsOneWidget);
-    expect(find.text('Nyaa · 0 seeders · 0 leechers · 800 MiB'), findsOneWidget);
+    expect(find.text('Nyaa · 0 seeders in swarm · 0 leechers · 800 MiB'), findsOneWidget);
   });
 
   testWidgets('tapping episode 8 box opens popup with honest empty state',
@@ -312,7 +312,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Torrent links'), findsOneWidget);
     expect(find.text('4K'), findsOneWidget);
-    expect(find.text('Nyaa · 120 seeders · 5 leechers · 15.2 GiB'), findsOneWidget);
+    expect(find.text('Nyaa · 120 seeders in swarm · 5 leechers · 15.2 GiB'), findsOneWidget);
   });
 
   /// 0.2.39: Torrent tab mirrors Online — SEASON pills above

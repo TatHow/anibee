@@ -19,9 +19,11 @@ import '../widgets/premium_picker.dart';
 /// (deduped by title). When AniList is unreachable the local results
 /// stay and a note says so — search never shows a dead empty state.
 ///
-/// 2.4: suggestions appear ONLY while typing — an empty field shows
-/// no suggestions block at all (no "Trending now", no recent
-/// searches). Submitted searches are still recorded in the store.
+/// 2.4: suggestions appear ONLY while typing. 2.4.10: recent
+/// searches are back on the empty-query state (user: "pehela
+/// search liya huwa nahi dikhrha search section pe") — the 2.4
+/// redesign dropped the section while the store kept recording
+/// submitted searches, so the history existed but never showed.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({
     super.key,
@@ -62,6 +64,24 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _suggestionsExpanded = false;
   bool _seriesExpanded = false;
   bool _moviesExpanded = false;
+  // 2.4.10: last rendered recent-searches snapshot, so store
+  // notifies (download ticks etc.) only rebuild this screen
+  // when the history actually changed.
+  String _recentsSnapshot = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _recentsSnapshot = widget.store.recentSearches.join('\n');
+    widget.store.addListener(_onStoreChanged);
+  }
+
+  void _onStoreChanged() {
+    final String snapshot = widget.store.recentSearches.join('\n');
+    if (snapshot == _recentsSnapshot || !mounted) return;
+    _recentsSnapshot = snapshot;
+    setState(() {});
+  }
 
   static const List<String> _genres = <String>[
     'All',
@@ -100,6 +120,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   void dispose() {
+    widget.store.removeListener(_onStoreChanged);
     _debounce?.cancel();
     _controller.dispose();
     super.dispose();
@@ -207,6 +228,18 @@ class _SearchScreenState extends State<SearchScreen> {
     widget.onOpenAnime(anime);
   }
 
+  /// 2.4.10: tapping a recent search re-runs it — fills the
+  /// field, shows results/suggestions for it, and records it
+  /// again (moves it to the top of the history).
+  void _runRecentSearch(String term) {
+    _controller.value = TextEditingValue(
+      text: term,
+      selection: TextSelection.collapsed(offset: term.length),
+    );
+    _onQueryChanged(term);
+    _submitSearch(term);
+  }
+
   void _onFilterChanged() {
     if (_controller.text.trim().length >= 2) {
       setState(() => _searching = true);
@@ -310,10 +343,8 @@ class _SearchScreenState extends State<SearchScreen> {
     // 0.2.41 sections: Series vs Movies by AniList format
     // (Anime.isMovie). Local catalogue entries are all series;
     // remote MOVIE-format results land in Movies.
-    final List<Anime> series =
-        results.where((Anime a) => !a.isMovie).toList();
-    final List<Anime> movies =
-        results.where((Anime a) => a.isMovie).toList();
+    final List<Anime> series = results.where((Anime a) => !a.isMovie).toList();
+    final List<Anime> movies = results.where((Anime a) => a.isMovie).toList();
 
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(900),
@@ -469,9 +500,112 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        // 2.4: empty query shows NO suggestions block at all —
-        // no "Trending now", no recent searches. Suggestions
-        // appear only once the user starts typing (below).
+        // 2.4.10: recent searches on the empty-query state
+        // (restored — the 2.4 redesign dropped the section while
+        // the store kept recording). Tap a term to re-run it,
+        // X removes one, Clear all empties the history.
+        if (_query.trim().isEmpty && widget.store.recentSearches.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Container(
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF13131B) : AppTheme.cardLight,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isDark
+                      ? const Color(0xFF22222C)
+                      : const Color(0xFFE4E4DC),
+                ),
+              ),
+              padding: const EdgeInsets.fromLTRB(11, 0, 11, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 2),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        Text(
+                          'RECENT SEARCHES',
+                          style: TextStyle(
+                            color: secondaryText,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.12,
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () =>
+                              unawaited(widget.store.clearRecentSearches()),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              'Clear all',
+                              style: TextStyle(
+                                color: accent,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  for (final String term in widget.store.recentSearches)
+                    InkWell(
+                      key: ValueKey<String>('recent-$term'),
+                      onTap: () => _runRecentSearch(term),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.history_rounded,
+                              size: 18,
+                              color: secondaryText,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                term,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: primaryText,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () => unawaited(
+                                widget.store.removeRecentSearch(term),
+                              ),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: secondaryText,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
         // 2.4 (approved design): compact suggestions box while
         // typing — Top 3 rows only, small thumbs, title on one
         // line, in a bordered box; the footer expands to all
@@ -481,9 +615,7 @@ class _SearchScreenState extends State<SearchScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
             child: Container(
               decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF13131B)
-                    : AppTheme.cardLight,
+                color: isDark ? const Color(0xFF13131B) : AppTheme.cardLight,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: isDark
@@ -520,9 +652,8 @@ class _SearchScreenState extends State<SearchScreen> {
                       ],
                     ),
                   ),
-                  for (final Anime anime in _suggestionsExpanded
-                      ? results
-                      : results.take(3))
+                  for (final Anime anime
+                      in _suggestionsExpanded ? results : results.take(3))
                     _SuggestionRow(
                       anime: anime,
                       onTap: () => _openSuggestion(anime),
@@ -615,20 +746,18 @@ class _SearchScreenState extends State<SearchScreen> {
               hint: 'Swipe →',
               items: series,
               expanded: _seriesExpanded,
-              onToggleExpanded: () => setState(
-                () => _seriesExpanded = !_seriesExpanded,
-              ),
+              onToggleExpanded: () =>
+                  setState(() => _seriesExpanded = !_seriesExpanded),
               onOpen: _openSuggestion,
             ),
           if (movies.isNotEmpty)
             _NetflixSection(
               title: 'Movies',
-              hint: 'Sirf movies',
+              hint: 'Movies only',
               items: movies,
               expanded: _moviesExpanded,
-              onToggleExpanded: () => setState(
-                () => _moviesExpanded = !_moviesExpanded,
-              ),
+              onToggleExpanded: () =>
+                  setState(() => _moviesExpanded = !_moviesExpanded),
               onOpen: _openSuggestion,
             ),
         ],
@@ -722,9 +851,7 @@ class _NetflixSection extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: accent.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: accent.withValues(alpha: 0.38),
-                    ),
+                    border: Border.all(color: accent.withValues(alpha: 0.38)),
                   ),
                   child: Text(
                     '${items.length}',
@@ -755,9 +882,7 @@ class _NetflixSection extends StatelessWidget {
             child: Row(
               children: <Widget>[
                 Container(width: 52, height: 1, color: accent),
-                Expanded(
-                  child: Container(height: 1, color: dividerColor),
-                ),
+                Expanded(child: Container(height: 1, color: dividerColor)),
               ],
             ),
           ),
@@ -774,10 +899,7 @@ class _NetflixSection extends StatelessWidget {
               itemBuilder: (BuildContext context, int index) {
                 if (index < visible.length) {
                   final Anime anime = visible[index];
-                  return _NetflixCard(
-                    anime: anime,
-                    onTap: () => onOpen(anime),
-                  );
+                  return _NetflixCard(anime: anime, onTap: () => onOpen(anime));
                 }
                 return _MoreCard(
                   remaining: remaining,
@@ -925,9 +1047,7 @@ class _MoreCard extends StatelessWidget {
             color: isDark ? const Color(0xFF12121A) : AppTheme.cardLight,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: isDark
-                  ? const Color(0xFF33333F)
-                  : const Color(0xFFD8D8CE),
+              color: isDark ? const Color(0xFF33333F) : const Color(0xFFD8D8CE),
               width: 1.5,
             ),
           ),
@@ -993,9 +1113,7 @@ class _SuggestionRow extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(
             top: BorderSide(
-              color: isDark
-                  ? const Color(0xFF20202A)
-                  : const Color(0xFFE4E4DC),
+              color: isDark ? const Color(0xFF20202A) : const Color(0xFFE4E4DC),
             ),
           ),
         ),
@@ -1006,11 +1124,7 @@ class _SuggestionRow extends StatelessWidget {
             SizedBox(
               width: 30,
               height: 40,
-              child: PosterArt(
-                anime: anime,
-                borderRadius: 6,
-                showTitle: false,
-              ),
+              child: PosterArt(anime: anime, borderRadius: 6, showTitle: false),
             ),
             const SizedBox(width: 9),
             Expanded(
@@ -1041,11 +1155,7 @@ class _SuggestionRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Icon(
-              Icons.north_west_rounded,
-              color: secondaryText,
-              size: 14,
-            ),
+            Icon(Icons.north_west_rounded, color: secondaryText, size: 14),
           ],
         ),
       ),

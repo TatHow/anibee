@@ -165,8 +165,9 @@ String formatBytes(int bytes) {
   return '$text ${units[unit]}';
 }
 
-String formatSpeed(double bytesPerSec) =>
-    '${formatBytes(bytesPerSec.round())}/s';
+String formatSpeed(double bytesPerSec) => bytesPerSec < 1024
+    ? '${bytesPerSec.round()} B/s'
+    : '${formatBytes(bytesPerSec.round())}/s';
 
 class _DownloadsList extends StatelessWidget {
   const _DownloadsList({
@@ -247,10 +248,7 @@ class _DownloadsList extends StatelessWidget {
                         Text(
                           'Stream cache cleared — freed '
                           '${formatBytes(store.lastStreamPurgeBytes)}',
-                          style: TextStyle(
-                            color: secondaryText,
-                            fontSize: 12,
-                          ),
+                          style: TextStyle(color: secondaryText, fontSize: 12),
                         ),
                       ],
                     ],
@@ -288,6 +286,8 @@ class _DownloadsList extends StatelessWidget {
             store.downloadBytesTotal[entry.key] ??
             (record?['totalBytes'] as num?)?.toInt();
         final int? peers = store.downloadPeers[entry.key];
+        final int? seeders = store.downloadSeeders[entry.key];
+        final int? leechers = store.downloadLeechers[entry.key];
         final String? failReason = record?['failReason'] as String?;
 
         final String metaLine = <String>[
@@ -305,8 +305,19 @@ class _DownloadsList extends StatelessWidget {
             '${(progress * 100).toInt()}%',
             if (bytesDone != null && bytesTotal != null && bytesTotal > 0)
               '${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)}',
-            if (speed != null && speed > 0) formatSpeed(speed),
-            if (isTorrent && peers != null) '$peers peers',
+            // 2.4.10: connected seeders/leechers + live speed
+            // together, always while downloading (user: seeders
+            // ke saath downloading speed nahi dikhti). The list
+            // shows swarm seeders; this is who is actually
+            // connected right now.
+            if (isTorrent && seeders != null)
+              '$seeders seeders · ${leechers ?? 0} leechers'
+            else if (isTorrent && peers != null)
+              '$peers peers',
+            if (isTorrent)
+              formatSpeed(speed ?? 0)
+            else if (speed != null && speed > 0)
+              formatSpeed(speed),
           ].join(' · ');
         } else if (status == 'paused') {
           statsLine = <String>[

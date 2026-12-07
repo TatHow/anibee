@@ -454,8 +454,14 @@ class SettingsStore extends ChangeNotifier {
   Map<String, int> downloadBytesDone = <String, int>{};
   Map<String, int> downloadBytesTotal = <String, int>{};
 
-  /// Connected peers for torrent downloads (0.2.37).
+  /// Connected peers for torrent downloads (0.2.37), split into
+  /// seeders/leechers (2.4.10) so cards can show connected
+  /// seeders + live speed together — the list's swarm count and
+  /// the connected count are different numbers and must not
+  /// look contradictory.
   Map<String, int> downloadPeers = <String, int>{};
+  Map<String, int> downloadSeeders = <String, int>{};
+  Map<String, int> downloadLeechers = <String, int>{};
 
   /// Last streamed-torrent cache purge (0.2.40): bytes freed +
   /// when, shown in the Downloads storage summary. Persisted;
@@ -1445,6 +1451,8 @@ class SettingsStore extends ChangeNotifier {
       // No live speed once a download stops moving.
       downloadSpeedBps.remove(key);
       downloadPeers.remove(key);
+      downloadSeeders.remove(key);
+      downloadLeechers.remove(key);
     }
     await _prefs.setString('download_status', jsonEncode(downloadStatus));
     await _prefs.setString('download_progress', jsonEncode(downloadProgress));
@@ -1458,6 +1466,8 @@ class SettingsStore extends ChangeNotifier {
     int? bytesDone,
     int? bytesTotal,
     int? peers,
+    int? seeders,
+    int? leechers,
   }) async {
     downloadProgress[key] = progress;
     if (speedBps != null) downloadSpeedBps[key] = speedBps;
@@ -1466,6 +1476,8 @@ class SettingsStore extends ChangeNotifier {
       downloadBytesTotal[key] = bytesTotal;
     }
     if (peers != null) downloadPeers[key] = peers;
+    if (seeders != null) downloadSeeders[key] = seeders;
+    if (leechers != null) downloadLeechers[key] = leechers;
     await _prefs.setString('download_progress', jsonEncode(downloadProgress));
     notifyListeners();
   }
@@ -1477,6 +1489,8 @@ class SettingsStore extends ChangeNotifier {
     downloadBytesDone.remove(key);
     downloadBytesTotal.remove(key);
     downloadPeers.remove(key);
+    downloadSeeders.remove(key);
+    downloadLeechers.remove(key);
     await _prefs.setString('download_status', jsonEncode(downloadStatus));
     await _prefs.setString('download_progress', jsonEncode(downloadProgress));
     notifyListeners();

@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../services/miruro_resolver.dart';
+import 'chinese_subtitles.dart';
 
 /// Dedup key for a subtitle track row (0.2.12): the normalized
 /// VISIBLE label — what the user reads. Two tracks with the same
@@ -35,11 +36,33 @@ List<SubtitleTrack> dedupSubtitleTracks(Iterable<SubtitleTrack> tracks) {
 
 /// Pick the subtitle track for the user's preferred language
 /// (Settings → Player → Subtitle language): 'auto' | 'en' | 'hi' |
-/// 'ar' | 'off'. 'auto' means English. A missing language falls back
-/// to English, then the first track. Returns null for 'off' (no
-/// subtitles) or an empty list.
+/// 'ar' | 'zh-hans' | 'zh-hant' | 'off'. 'auto' means English. A
+/// missing language falls back to English, then the first track.
+/// Returns null for 'off' (no subtitles) or an empty list.
+///
+/// 2.4.11: Chinese (Simplified / Traditional) prefers the exact
+/// script, then a Chinese track with no script stated ("Chinese",
+/// 'chi'), then the other script — a Traditional-only release is
+/// still more readable than English for a Simplified reader.
 SubtitleTrack? pickSubtitleTrack(List<SubtitleTrack> tracks, String language) {
   if (language == 'off' || tracks.isEmpty) return null;
+  final ChineseScript? wantScript = chineseScriptForLanguage(language);
+  if (wantScript != null) {
+    SubtitleTrack? best;
+    int bestRank = 1 << 30;
+    for (final SubtitleTrack track in tracks) {
+      final int? rank = chineseMatchRank(
+        track.title,
+        track.language,
+        wantScript,
+      );
+      if (rank != null && rank < bestRank) {
+        best = track;
+        bestRank = rank;
+      }
+    }
+    if (best != null) return best;
+  }
   bool matches(String lang, SubtitleTrack track) {
     final String label = (track.title ?? '').trim().toLowerCase();
     final String code = (track.language ?? '').trim().toLowerCase();
@@ -243,7 +266,8 @@ class TrailerPlayer extends ChangeNotifier {
   List<SubtitleTrack> _streamSubtitles = const <SubtitleTrack>[];
 
   /// Preferred subtitle language for the loaded stream ('auto' |
-  /// 'en' | 'hi' | 'ar' | 'off') — kept so retry() re-applies it.
+  /// 'en' | 'hi' | 'ar' | 'zh-hans' | 'zh-hant' | 'off') — kept so
+  /// retry() re-applies it.
   String _subtitleLanguage = 'auto';
 
   /// 2.4.10: one-shot embedded-subtitle auto-selection for

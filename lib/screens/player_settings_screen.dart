@@ -276,6 +276,8 @@ class PlayerSettingsScreen extends StatelessWidget {
       'en' => 'English',
       'hi' => 'Hindi',
       'ar' => 'Arabic',
+      'zh-hans' => 'Chinese (Simplified)',
+      'zh-hant' => 'Chinese (Traditional)',
       'off' => 'Off',
       _ => 'Auto (English)',
     };
@@ -287,6 +289,8 @@ class PlayerSettingsScreen extends StatelessWidget {
       ('en', 'English'),
       ('hi', 'Hindi'),
       ('ar', 'Arabic'),
+      ('zh-hans', 'Chinese (Simplified)'),
+      ('zh-hant', 'Chinese (Traditional)'),
       ('off', 'Off'),
     ];
     final String? picked = await showPremiumPicker<String>(

@@ -352,7 +352,9 @@ class SettingsStore extends ChangeNotifier {
   double subManualPercent = 0;
 
   /// Preferred subtitle language (Settings → Player): 'auto' |
-  /// 'en' | 'hi' | 'ar' | 'off'. 'auto' means English by default.
+  /// 'en' | 'hi' | 'ar' | 'zh-hans' | 'zh-hant' | 'off'. 'auto'
+  /// means English by default. Chinese prefers the exact script,
+  /// then any Chinese track, then English (2.4.11).
   /// The player auto-selects this language's track when available.
   String subtitleLanguage = 'auto';
 

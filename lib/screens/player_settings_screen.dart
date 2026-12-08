@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../settings_store.dart';
 import '../theme.dart';
+import '../widgets/motion.dart';
 import '../widgets/premium_picker.dart';
 import '../widgets/settings_row.dart';
 
@@ -100,6 +101,20 @@ class PlayerSettingsScreen extends StatelessWidget {
                     ),
                     showChevron: true,
                     onTap: () => _pickSubtitleLanguage(context),
+                  ),
+                  const SettingsDivider(),
+                  // 2.4.12: Chinese subtitle search (assrt.net) for
+                  // streams with no Chinese track. Credit line per
+                  // assrt's API terms.
+                  SettingsTile(
+                    title: 'Chinese subtitle search',
+                    subtitle: '字幕服务由assrt.net提供 · paste your assrt token',
+                    trailing: Text(
+                      (store.assrtToken ?? '').isEmpty ? 'Off' : 'On',
+                      style: TextStyle(color: secondaryText, fontSize: 14),
+                    ),
+                    showChevron: true,
+                    onTap: () => _editAssrtToken(context),
                   ),
                   const SettingsDivider(),
                   SettingsTile(
@@ -276,6 +291,8 @@ class PlayerSettingsScreen extends StatelessWidget {
       'en' => 'English',
       'hi' => 'Hindi',
       'ar' => 'Arabic',
+      'zh-hans' => 'Chinese (Simplified)',
+      'zh-hant' => 'Chinese (Traditional)',
       'off' => 'Off',
       _ => 'Auto (English)',
     };
@@ -287,6 +304,8 @@ class PlayerSettingsScreen extends StatelessWidget {
       ('en', 'English'),
       ('hi', 'Hindi'),
       ('ar', 'Arabic'),
+      ('zh-hans', 'Chinese (Simplified)'),
+      ('zh-hant', 'Chinese (Traditional)'),
       ('off', 'Off'),
     ];
     final String? picked = await showPremiumPicker<String>(
@@ -299,6 +318,53 @@ class PlayerSettingsScreen extends StatelessWidget {
       ],
     );
     if (picked != null) await store.setSubtitleLanguage(picked);
+  }
+
+  Future<void> _editAssrtToken(BuildContext context) async {
+    final TextEditingController controller = TextEditingController(
+      text: store.assrtToken ?? '',
+    );
+    final String? result = await showAppDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('assrt.net token'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text(
+              'Register free at assrt.net, open the user panel and copy '
+              'your API token. With Subtitle language set to Chinese, '
+              'the player searches assrt when a stream has no Chinese '
+              'track.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              autocorrect: false,
+              decoration: const InputDecoration(hintText: 'Paste your token'),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(''),
+            child: const Text('Clear'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result != null) {
+      final String token = result.trim();
+      await store.setAssrtToken(token.isEmpty ? null : token);
+    }
   }
 
   Future<void> _pickFont(BuildContext context) async {

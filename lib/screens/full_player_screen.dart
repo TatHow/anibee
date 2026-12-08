@@ -12,13 +12,16 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models.dart';
+import '../player/chinese_subtitles.dart';
 import '../player/subtitle_style.dart';
 import '../player/trailer_player.dart';
 import '../services/anilist_service.dart';
 import '../services/aniskip_service.dart';
+import '../services/assrt_subtitles.dart';
 import '../services/cast_relay.dart';
 import '../services/cast_service.dart';
 import '../services/download_service.dart';
+import '../services/subtitle_translator.dart';
 import '../services/miruro_resolver.dart';
 import '../services/torrent_service.dart';
 import '../settings_store.dart';
@@ -443,8 +446,9 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// X of the last double-tap down (onDoubleTap carries no position).
   double _lastDoubleTapX = 0;
 
-  /// English-subtitle fetch (0.2.3): one attempt per loaded stream.
-  bool _englishFetchTried = false;
+  /// Preferred-language subtitle fetch (0.2.3 English, 2.4.11
+  /// Chinese): one attempt per loaded stream.
+  bool _subtitleFetchTried = false;
 
   /// Real AniSkip data for the current episode (0.2.4): null = no
   /// data (not fetched yet, or AniSkip has none for this episode) —
@@ -1380,8 +1384,8 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       stream,
       subtitleLanguage: _store.subtitleLanguage,
     );
-    _englishFetchTried = false;
-    unawaited(_maybeFetchEnglishSubtitles(stream));
+    _subtitleFetchTried = false;
+    unawaited(_maybeFetchPreferredSubtitles(stream));
   }
 
   /// 0.2.27 — the pause + background repro (user, 2026-11-25
@@ -1474,44 +1478,114 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     await _reconnectCurrentEpisode(forcePlay: true);
   }
 
-  /// When the playing stream carries no English subtitles (0.2.1:
-  /// JJK's stream had Arabic only), fetch English tracks for the
-  /// episode from the justanime providers and add the first one.
+  /// When the playing stream carries no subtitles in the preferred
+  /// language (0.2.1: JJK's stream had Arabic only), fetch tracks for
+  /// the episode from the justanime providers and add the best one.
+  /// Covers English ('auto' / 'en') and, since 2.4.11, Chinese
+  /// (Simplified / Traditional — exact script first, then any
+  /// Chinese; if no Chinese exists anywhere, English as before).
   /// Best-effort and silent — the sheet keeps working either way.
-  Future<void> _maybeFetchEnglishSubtitles(ResolvedStream stream) async {
-    if (_englishFetchTried) return;
-    _englishFetchTried = true;
+  Future<void> _maybeFetchPreferredSubtitles(ResolvedStream stream) async {
+    if (_subtitleFetchTried) return;
+    _subtitleFetchTried = true;
     final String lang = _store.subtitleLanguage;
-    if (lang == 'off' || (lang != 'auto' && lang != 'en')) return;
-    if (stream.subtitles.any(
-      (SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label),
-    )) {
+    final ChineseScript? zh = chineseScriptForLanguage(lang);
+    if (lang == 'off' || (lang != 'auto' && lang != 'en' && zh == null)) {
+      return;
+    }
+    bool isEnglish(String? label, String? code) =>
+        MiruroResolver.isEnglishLabel(label) ||
+        (code ?? '').toLowerCase().startsWith('en');
+    bool isWanted(String? label, String? code) =>
+        zh != null ? isChineseSubtitle(label, code) : isEnglish(label, code);
+    if (stream.subtitles.any((SubtitleInfo s) => isWanted(s.label, null))) {
       return;
     }
     // Let mpv's own (HLS rendition) tracks arrive first.
     await Future<void>.delayed(const Duration(seconds: 2));
     if (!mounted) return;
-    final bool mpvHasEnglish = _player.state.tracks.subtitle.any(
-      (SubtitleTrack t) =>
-          MiruroResolver.isEnglishLabel(t.title) ||
-          (t.language ?? '').toLowerCase().startsWith('en'),
-    );
-    if (mpvHasEnglish) return;
+    if (_player.state.tracks.subtitle.any(
+      (SubtitleTrack t) => isWanted(t.title, t.language),
+    )) {
+      return;
+    }
     final List<SubtitleInfo> fetched = await _resolver.fetchSubtitlesOnly(
       anime: widget.anime,
       episodeNumber: _currentEpisode.number,
     );
     if (!mounted) return;
-    final SubtitleInfo? english = fetched
-        .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
-        .firstOrNull;
-    if (english == null) return;
+    SubtitleInfo? pick;
+    if (zh != null) {
+      int bestRank = 1 << 30;
+      for (final SubtitleInfo s in fetched) {
+        final int? rank = chineseMatchRank(s.label, null, zh);
+        if (rank != null && rank < bestRank) {
+          pick = s;
+          bestRank = rank;
+        }
+      }
+    }
+    // 2.4.12: the streaming sources carry no Chinese at all (user:
+    // One Piece EP 1 showed English only) — search assrt.net when
+    // the user has set a token.
+    final String assrtToken = (_store.assrtToken ?? '').trim();
+    if (pick == null && zh != null && assrtToken.isNotEmpty) {
+      pick = await AssrtSubtitles(token: assrtToken).findChinese(
+        titles: <String>[
+          ...widget.anime.synonyms,
+          widget.anime.title,
+          ?widget.anime.romajiTitle,
+        ],
+        episode: _currentEpisode.number,
+        script: zh,
+        season: widget.anime.seasonNumber,
+      );
+      if (!mounted) return;
+    }
+    // 2.4.13: no account needed — translate the episode's own
+    // English track (timed to this exact video) into Chinese.
+    if (pick == null && zh != null) {
+      final SubtitleInfo? english =
+          stream.subtitles
+              .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
+              .firstOrNull ??
+          fetched
+              .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
+              .firstOrNull;
+      if (english != null) {
+        pick = await SubtitleTranslator().translate(
+          english,
+          zh,
+          headers: stream.headers,
+        );
+        if (!mounted) return;
+      }
+    }
+    if (pick == null) {
+      // English: the preference itself, or Chinese's fallback —
+      // only when the stream has no English of its own.
+      if (zh != null &&
+          (stream.subtitles.any((SubtitleInfo s) => isEnglish(s.label, null)) ||
+              _player.state.tracks.subtitle.any(
+                (SubtitleTrack t) => isEnglish(t.title, t.language),
+              ))) {
+        return;
+      }
+      pick = fetched
+          .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
+          .firstOrNull;
+    }
+    if (pick == null) return;
+    // mpv may have reported a matching track during the fetch.
+    final bool chineseChosen = isChineseSubtitle(pick.label, null);
     if (_player.state.tracks.subtitle.any(
-      (SubtitleTrack t) => MiruroResolver.isEnglishLabel(t.title),
+      (SubtitleTrack t) => chineseChosen
+          ? isChineseSubtitle(t.title, t.language)
+          : MiruroResolver.isEnglishLabel(t.title),
     )) {
       return;
     }
-    await widget.trailer.addExternalSubtitle(english);
+    await widget.trailer.addExternalSubtitle(pick);
     if (mounted) setState(() {});
   }
 
@@ -3100,6 +3174,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                     value: 'shift_jis',
                     child: Text('Shift_JIS'),
                   ),
+                  // 2.4.11: legacy Chinese fansub .ass/.srt files
+                  // (Simplified = GB18030/GBK, Traditional = Big5).
+                  DropdownMenuItem<String>(
+                    value: 'gb18030',
+                    child: Text('GB18030'),
+                  ),
+                  DropdownMenuItem<String>(value: 'big5', child: Text('Big5')),
                 ],
                 onChanged: (String? e) {
                   if (e == null) return;

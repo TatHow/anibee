@@ -13,6 +13,7 @@ class SecureStore {
 
   static const String torboxApiKey = 'torbox_api_key';
   static const String realDebridApiKey = 'realdebrid_api_key';
+  static const String assrtToken = 'assrt_token';
   static const String anilistAccessToken = 'anilist_access_token';
   static const String malAccessToken = 'mal_access_token';
   static const String malRefreshToken = 'mal_refresh_token';

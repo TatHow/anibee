@@ -701,9 +701,7 @@ List<List<String>> _movieExtraCandidates(
     // Online the Movie: Ordinal Scale" head strips to the
     // 3-token franchise and must not qualify.
     final List<String> headStripped = _stripMovieTokens(head);
-    if (allowHeadDrop &&
-        headStripped.length >= 4 &&
-        lastSegment.length <= 4) {
+    if (allowHeadDrop && headStripped.length >= 4 && lastSegment.length <= 4) {
       add(headStripped);
     }
     // Final subtitle alone when it is specific (3+ tokens):
@@ -730,9 +728,8 @@ bool _movieCandidateMatches(
   bool sequelAfter(int endIndex) {
     if (endIndex >= releaseTokens.length) return false;
     final String next = releaseTokens[endIndex];
-    final RegExpMatch? ordinal = RegExp(
-      r'^(\d+)(st|nd|rd|th)$',
-    ).firstMatch(next);
+    final RegExpMatch? ordinal = RegExp(r'^(\d+)(st|nd|rd|th)$')
+        .firstMatch(next);
     if (ordinal != null) return int.parse(ordinal.group(1)!) >= 2;
     if (!RegExp(r'^\d+$').hasMatch(next)) return false;
     final int n = int.parse(next);
@@ -819,6 +816,8 @@ class TorrentFlags {
     this.multiSubs = false,
     this.engSub = false,
     this.engDub = false,
+    this.mandarinDub = false,
+    this.cantoneseDub = false,
     this.raw = false,
     this.subtitleOnly = false,
   });
@@ -827,6 +826,11 @@ class TorrentFlags {
   final bool multiSubs;
   final bool engSub;
   final bool engDub;
+
+  /// 2.4.12: Chinese dubs — 国语/國語/普通话/国配/台配 (Mandarin),
+  /// 粤语/粵語/粤配/港配 (Cantonese).
+  final bool mandarinDub;
+  final bool cantoneseDub;
   final bool raw;
 
   /// Subtitle file only (no video) — never the default pick.
@@ -838,7 +842,14 @@ class TorrentFlags {
   int get subRank {
     if (subtitleOnly) return 3;
     if (raw) return 2;
-    if (dualAudio || multiSubs || engSub || engDub) return 0;
+    if (dualAudio ||
+        multiSubs ||
+        engSub ||
+        engDub ||
+        mandarinDub ||
+        cantoneseDub) {
+      return 0;
+    }
     return 1;
   }
 
@@ -849,6 +860,8 @@ class TorrentFlags {
     if (multiSubs) out.add('Multi-Subs');
     if (engSub) out.add('Eng Sub');
     if (engDub) out.add('English Dub');
+    if (mandarinDub) out.add('Mandarin Dub');
+    if (cantoneseDub) out.add('Cantonese Dub');
     if (raw) out.add('RAW / no subs');
     if (subtitleOnly) out.add('Subtitles only');
     return out;
@@ -875,9 +888,81 @@ TorrentFlags parseFlags(String title) {
         t.contains('english dub') ||
         t.contains('eng dub') ||
         t.contains('dubbed'),
+    mandarinDub: isMandarinDubTitle(title),
+    cantoneseDub: isCantoneseDubTitle(title),
     raw: raw,
     subtitleOnly: subtitleOnly && !raw,
   );
+}
+
+/// Chinese dub language for a torrent search (2.4.12).
+enum ChineseDub { mandarin, cantonese }
+
+const List<String> _mandarinMarkers = <String>[
+  '国语',
+  '國語',
+  '普通话',
+  '普通話',
+  '国配',
+  '國配',
+  '台配',
+  '华语',
+  '華語',
+];
+const List<String> _cantoneseMarkers = <String>[
+  '粤语',
+  '粵語',
+  '粤配',
+  '粵配',
+  '港配',
+  '廣東話',
+  '广东话',
+];
+
+/// True when a release title says it carries a Mandarin dub. Pure —
+/// unit-tested.
+bool isMandarinDubTitle(String title) {
+  final String t = title.toLowerCase();
+  return _mandarinMarkers.any(title.contains) ||
+      RegExp(r'\bmandarin\b').hasMatch(t) ||
+      RegExp(r'\b(?:chi|chn|chinese)[ ._-]?dub').hasMatch(t);
+}
+
+/// True when a release title says it carries a Cantonese dub. Pure —
+/// unit-tested.
+bool isCantoneseDubTitle(String title) {
+  final String t = title.toLowerCase();
+  return _cantoneseMarkers.any(title.contains) ||
+      RegExp(r'\bcantonese\b').hasMatch(t);
+}
+
+/// True when a release carries the wanted Chinese dub.
+bool hasChineseDub(String title, ChineseDub dub) => switch (dub) {
+  ChineseDub.mandarin => isMandarinDubTitle(title),
+  ChineseDub.cantonese => isCantoneseDubTitle(title),
+};
+
+/// Search keywords for a Chinese dub, most common first.
+List<String> chineseDubKeywords(ChineseDub dub) => switch (dub) {
+  ChineseDub.mandarin => const <String>['国语', '國語', 'Mandarin'],
+  ChineseDub.cantonese => const <String>['粤语', '粵語', 'Cantonese'],
+};
+
+final RegExp _hanRun = RegExp(r'[\u4e00-\u9fff]{2,}');
+
+/// Title match that also understands Chinese names (2.4.12): Chinese
+/// dub releases are often named only in Chinese ("[字幕组][海贼王]
+/// [1000][国语]"), which [matchesAnimeTitle]'s Latin tokens cannot
+/// see. A variant made of Han characters matches when the release
+/// contains it verbatim.
+bool matchesAnimeTitleCjk(String rawTitle, List<String> titleVariants) {
+  if (matchesAnimeTitle(rawTitle, titleVariants)) return true;
+  for (final String v in titleVariants) {
+    for (final RegExpMatch m in _hanRun.allMatches(v)) {
+      if (rawTitle.contains(m.group(0)!)) return true;
+    }
+  }
+  return false;
 }
 
 /// Parse a human size string ("1.4 GiB", "735 MiB", "8.305 GB",

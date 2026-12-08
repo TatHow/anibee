@@ -6,6 +6,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
 
+import 'assrt_subtitles.dart' show nameMatchesEpisode;
 import 'torrent_matching.dart';
 
 /// One torrent result, from Nyaa.si or AnimeTosho (0.2.36).
@@ -29,9 +30,10 @@ class TorrentResult {
     this.pubDate,
     this.trusted = false,
     this.isBatch = false,
+    this.seedersKnown = true,
   });
 
-  /// 'Nyaa', 'AnimeTosho' or 'AniDex'.
+  /// 'Nyaa', 'AnimeTosho', 'AniDex' or 'DMHY'.
   final String source;
 
   /// Release title as published.
@@ -60,6 +62,11 @@ class TorrentResult {
 
   /// True when this is a batch/pack release (episode range or list).
   final bool isBatch;
+
+  /// False when the source reports no swarm counts (DMHY RSS,
+  /// 2.4.12): [seeders] is then 0 but the torrent is not known dead,
+  /// so it is never hidden as a 0-seeder.
+  final bool seedersKnown;
 
   TorrentQuality get quality => parseQuality(title);
 
@@ -490,14 +497,156 @@ class TorrentSearchService {
     );
   }
 
-  /// Raw Nyaa RSS search (no episode/movie filtering). Empty on any
-  /// failure, with the reason appended to [errors].
-  Future<List<TorrentResult>> searchNyaaRaw(
+  /// Mandarin / Cantonese dub search for one episode (2.4.12, user:
+  /// "add searching for mandarin and Cantonese dubs").
+  ///
+  /// Chinese dubs live in different places than the English-
+  /// translated releases the normal search covers:
+  /// - Nyaa, ALL anime categories (`c=1_0`) — Chinese releases sit
+  ///   in Non-English-translated (`1_3`) and Raw (`1_4`);
+  /// - DMHY (share.dmhy.org, 動漫花園) — the main Chinese anime
+  ///   tracker, RSS search with a magnet per item; it reports no
+  ///   seeders, so its rows say "seeders unknown" and are never
+  ///   hidden as dead.
+  /// Queries pair each title (Chinese synonyms first) with the dub
+  /// keywords (国语 / 國語 / Mandarin, 粤语 / 粵語 / Cantonese).
+  /// Results must name the dub, match the title (Latin or Chinese,
+  /// [matchesAnimeTitleCjk]) and the episode ([matchEpisode], or
+  /// Chinese numbering like `第01集` / `[01]`).
+  Future<TorrentSearchOutcome> searchChineseDub({
+    required List<String> titles,
+    required int episode,
+    required ChineseDub dub,
+    int? season,
+    bool includeDead = false,
+  }) async {
+    final List<String> errors = <String>[];
+    final List<String> han = <String>[
+      for (final String t in titles)
+        if (RegExp(r'[\u4e00-\u9fff]').hasMatch(t)) t,
+    ];
+    final List<String> bases = <String>[
+      ...han.take(2),
+      ...baseTitlesForQuery(titles).take(2),
+    ];
+    final List<String> keywords = chineseDubKeywords(dub);
+    final List<String> queries = <String>[
+      for (final String b in bases)
+        for (final String k in keywords.take(2)) '$b $k',
+    ];
+    if (queries.isEmpty) {
+      return const TorrentSearchOutcome(
+        results: <TorrentResult>[],
+        errors: <String>[],
+      );
+    }
+    int failures = 0;
+    final List<List<TorrentResult>> parts = await Future.wait(
+      <Future<List<TorrentResult>>>[
+        for (final String q in queries) ...<Future<List<TorrentResult>>>[
+          searchNyaaRaw(q, errors, category: '1_0'),
+          searchDmhyRaw(q, errors),
+        ],
+      ],
+    );
+    failures = errors.length;
+    final List<TorrentResult> matched = <TorrentResult>[];
+    for (final List<TorrentResult> part in parts) {
+      for (final TorrentResult r in part) {
+        if (!hasChineseDub(r.title, dub)) continue;
+        if (!matchesAnimeTitleCjk(r.title, titles)) continue;
+        if (!seasonMarkerAllows(r.title, season, titleVariants: titles)) {
+          continue;
+        }
+        final EpisodeMatch m = matchEpisode(r.title, episode, season: season);
+        if (!m.matched && !nameMatchesEpisode(r.title, episode)) continue;
+        matched.add(r.copyWith(isBatch: m.isBatch));
+      }
+    }
+    return TorrentSearchOutcome(
+      results: sortResults(matched, includeDead),
+      errors: _dedupe(errors),
+      allSourcesFailed: failures >= queries.length * 2,
+    );
+  }
+
+  /// Raw DMHY RSS search (2.4.12). Empty on any failure, with the
+  /// reason appended to [errors].
+  Future<List<TorrentResult>> searchDmhyRaw(
     String query,
     List<String> errors,
   ) async {
+    final Uri uri = Uri.parse('https://share.dmhy.org/topics/rss/rss.xml')
+        .replace(queryParameters: <String, String>{'keyword': query});
+    try {
+      final http.Response resp = await _client
+          .get(uri, headers: <String, String>{'User-Agent': _ua})
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200) {
+        errors.add('DMHY: HTTP ${resp.statusCode}');
+        return <TorrentResult>[];
+      }
+      return parseDmhyRss(utf8.decode(resp.bodyBytes));
+    } catch (e) {
+      developer.log('DMHY search failed: $e', name: 'torrent_search');
+      errors.add('DMHY: no response');
+      return <TorrentResult>[];
+    }
+  }
+
+  /// Parse a DMHY RSS feed: title (CDATA), link, pubDate and the
+  /// magnet in `<enclosure url="magnet:…">`. No size or swarm
+  /// counts in the feed. Pure — unit-tested.
+  static List<TorrentResult> parseDmhyRss(String xml) {
+    final List<TorrentResult> out = <TorrentResult>[];
+    final RegExp itemRe = RegExp(r'<item>(.*?)</item>', dotAll: true);
+    final RegExp magnetRe = RegExp(r'magnet:\?[^"<\s]+');
+    final RegExp btihRe = RegExp(
+      r'urn:btih:([0-9a-zA-Z]{32,40})',
+      caseSensitive: false,
+    );
+    for (final RegExpMatch item in itemRe.allMatches(xml)) {
+      final String body = item.group(1)!;
+      final String? title = _tag(body, 'title');
+      final RegExpMatch? mag = magnetRe.firstMatch(body);
+      if (title == null || mag == null) continue;
+      final String magnet = _unescape(mag.group(0)!);
+      final RegExpMatch? h = btihRe.firstMatch(magnet);
+      if (h == null) continue;
+      final String cleanTitle = _unescape(title);
+      final String hash = infoHashToHex(h.group(1)!);
+      final String? pub = _tag(body, 'pubDate');
+      out.add(
+        TorrentResult(
+          source: 'DMHY',
+          title: cleanTitle,
+          infoHash: hash,
+          magnet: magnet.contains('&tr=')
+              ? magnet
+              : '$magnet${_trackerParams()}',
+          seeders: 0,
+          leechers: 0,
+          downloads: 0,
+          sizeBytes: 0,
+          pubDate: pub == null ? null : _parsePubDate(pub),
+          seedersKnown: false,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Raw Nyaa RSS search (no episode/movie filtering). Empty on any
+  /// failure, with the reason appended to [errors]. [category] is
+  /// Nyaa's `c=` filter: English-translated anime (`1_2`) by
+  /// default; the Chinese-dub search uses all anime (`1_0`).
+  Future<List<TorrentResult>> searchNyaaRaw(
+    String query,
+    List<String> errors, {
+    String category = '1_2',
+  }) async {
     final String q = Uri.encodeComponent(query);
-    final Uri uri = Uri.parse('https://nyaa.si/?page=rss&q=$q&c=1_2&f=0');
+    final Uri uri = Uri.parse('https://nyaa.si/?page=rss&q=$q&c=$category&f=0');
     try {
       final http.Response resp = await _client
           .get(uri, headers: <String, String>{'User-Agent': _ua})
@@ -840,7 +989,9 @@ class TorrentSearchService {
       }
     }
     final List<TorrentResult> kept = byHash.values
-        .where((TorrentResult r) => includeDead || r.seeders > 0)
+        .where(
+          (TorrentResult r) => includeDead || r.seeders > 0 || !r.seedersKnown,
+        )
         .toList();
     kept.sort((TorrentResult a, TorrentResult b) {
       // 2.4.5 size sanity: giant packs (74 GiB / 165 GiB season
@@ -1028,6 +1179,7 @@ extension on TorrentResult {
       pubDate: pubDate,
       trusted: trusted,
       isBatch: isBatch ?? this.isBatch,
+      seedersKnown: seedersKnown,
     );
   }
 }

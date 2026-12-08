@@ -17,6 +17,7 @@ import '../player/subtitle_style.dart';
 import '../player/trailer_player.dart';
 import '../services/anilist_service.dart';
 import '../services/aniskip_service.dart';
+import '../services/assrt_subtitles.dart';
 import '../services/cast_relay.dart';
 import '../services/cast_service.dart';
 import '../services/download_service.dart';
@@ -1522,6 +1523,23 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
           bestRank = rank;
         }
       }
+    }
+    // 2.4.12: the streaming sources carry no Chinese at all (user:
+    // One Piece EP 1 showed English only) — search assrt.net when
+    // the user has set a token.
+    final String assrtToken = (_store.assrtToken ?? '').trim();
+    if (pick == null && zh != null && assrtToken.isNotEmpty) {
+      pick = await AssrtSubtitles(token: assrtToken).findChinese(
+        titles: <String>[
+          ...widget.anime.synonyms,
+          widget.anime.title,
+          ?widget.anime.romajiTitle,
+        ],
+        episode: _currentEpisode.number,
+        script: zh,
+        season: widget.anime.seasonNumber,
+      );
+      if (!mounted) return;
     }
     if (pick == null) {
       // English: the preference itself, or Chinese's fallback —
@@ -3142,10 +3160,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                     value: 'gb18030',
                     child: Text('GB18030'),
                   ),
-                  DropdownMenuItem<String>(
-                    value: 'big5',
-                    child: Text('Big5'),
-                  ),
+                  DropdownMenuItem<String>(value: 'big5', child: Text('Big5')),
                 ],
                 onChanged: (String? e) {
                   if (e == null) return;

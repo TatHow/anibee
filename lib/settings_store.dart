@@ -316,6 +316,7 @@ class SettingsStore extends ChangeNotifier {
 
   Future<void> _readSecrets() async {
     torboxApiKey = await _secure.read(SecureStore.torboxApiKey);
+    assrtToken = await _secure.read(SecureStore.assrtToken);
     realDebridApiKey = await _secure.read(SecureStore.realDebridApiKey);
     anilistToken = await _secure.read(SecureStore.anilistAccessToken);
     malAccessToken = await _secure.read(SecureStore.malAccessToken);
@@ -473,6 +474,11 @@ class SettingsStore extends ChangeNotifier {
 
   // --- Debrid (M2: keys in secure storage; verified with a real
   /// API call on save — "Connected" means the key actually works.)
+  /// assrt.net API token (2.4.12): Chinese subtitle search when the
+  /// stream has no Chinese track. Personal, free (assrt.net user
+  /// panel). Secure storage, like the debrid keys.
+  String? assrtToken;
+
   String? torboxApiKey;
   String? realDebridApiKey;
   bool torboxVerified = false;
@@ -1495,6 +1501,16 @@ class SettingsStore extends ChangeNotifier {
     downloadLeechers.remove(key);
     await _prefs.setString('download_status', jsonEncode(downloadStatus));
     await _prefs.setString('download_progress', jsonEncode(downloadProgress));
+    notifyListeners();
+  }
+
+  Future<void> setAssrtToken(String? token) async {
+    assrtToken = token;
+    if (token == null || token.isEmpty) {
+      await _secure.delete(SecureStore.assrtToken);
+    } else {
+      await _secure.write(SecureStore.assrtToken, token);
+    }
     notifyListeners();
   }
 

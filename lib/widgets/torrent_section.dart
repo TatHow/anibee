@@ -773,6 +773,10 @@ class _TorrentSheetState extends State<_TorrentSheet> {
   Map<String, TorrentPartial> _partials = <String, TorrentPartial>{};
   int _searchGen = 0;
 
+  /// 2.4.12: audio filter — null = the normal (any audio) search,
+  /// otherwise the Mandarin / Cantonese dub search.
+  ChineseDub? _dub;
+
   bool get _isMovie => widget.episode == null;
 
   @override
@@ -792,6 +796,14 @@ class _TorrentSheetState extends State<_TorrentSheet> {
       outcome = await widget.search.searchMovie(
         titles: widget.titles,
         year: widget.anime.year > 0 ? widget.anime.year : null,
+        includeDead: _showDead,
+      );
+    } else if (_dub != null) {
+      outcome = await widget.search.searchChineseDub(
+        titles: widget.titles,
+        episode: widget.episode!,
+        dub: _dub!,
+        season: widget.anime.seasonNumber,
         includeDead: _showDead,
       );
     } else {
@@ -891,6 +903,39 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                   ),
                 ],
               ),
+              if (!_isMovie) ...<Widget>[
+                const SizedBox(height: 4),
+                // 2.4.12: audio filter — Mandarin / Cantonese dubs
+                // search Nyaa (all anime) + DMHY instead.
+                Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    for (final (ChineseDub?, String) opt
+                        in const <(ChineseDub?, String)>[
+                          (null, 'Any audio'),
+                          (ChineseDub.mandarin, 'Mandarin dub'),
+                          (ChineseDub.cantonese, 'Cantonese dub'),
+                        ])
+                      ChoiceChip(
+                        label: Text(opt.$2),
+                        selected: _dub == opt.$1,
+                        showCheckmark: false,
+                        selectedColor: accent.withValues(alpha: 0.25),
+                        labelStyle: TextStyle(
+                          color: _dub == opt.$1 ? accent : secondaryText,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (bool on) {
+                          if (!on || _dub == opt.$1) return;
+                          setState(() => _dub = opt.$1);
+                          unawaited(_search());
+                        },
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 8),
               Flexible(
                 child: _loading
@@ -911,6 +956,12 @@ class _TorrentSheetState extends State<_TorrentSheet> {
                               child: Text(
                                 _isMovie
                                     ? 'Searching Nyaa + AnimeTosho + AniDex…'
+                                    : _dub == ChineseDub.mandarin
+                                    ? 'Searching Mandarin dubs for '
+                                          'EP ${widget.episode}…'
+                                    : _dub == ChineseDub.cantonese
+                                    ? 'Searching Cantonese dubs for '
+                                          'EP ${widget.episode}…'
                                     : 'Searching torrents for '
                                           'EP ${widget.episode}…',
                                 maxLines: 1,
@@ -1210,8 +1261,11 @@ class _TorrentRow extends StatelessWidget {
                     // connected count during download is a
                     // different (smaller) number (user: list pe
                     // 200 seeder, download pe 10-13).
-                    '${result.source} · ${result.seeders} seeders in swarm · '
-                    '${result.leechers} leechers · ${result.sizeLabel}',
+                    result.seedersKnown
+                        ? '${result.source} · ${result.seeders} seeders in swarm · '
+                              '${result.leechers} leechers · ${result.sizeLabel}'
+                        : '${result.source} · seeders unknown'
+                              '${result.sizeBytes > 0 ? ' · ${result.sizeLabel}' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: secondaryText, fontSize: 12),

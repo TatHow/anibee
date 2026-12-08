@@ -330,6 +330,38 @@ void main() {
       );
     });
 
+    test('commentary ([电影解说]) entries lose to the anime', () {
+      const MacCmsVod recap = MacCmsVod(
+        id: '1',
+        name: '鬼灭之刃：浅草篇[电影解说]',
+        typeName: '电影解说',
+      );
+      const MacCmsVod anime = MacCmsVod(
+        id: '2',
+        name: '鬼灭之刃 剧场版 无限城篇',
+        typeName: '日韩动漫',
+      );
+      expect(MacCmsResolver.scoreMatch(recap, '鬼灭之刃'), lessThan(50));
+      expect(
+        MacCmsResolver.scoreMatch(anime, '鬼灭之刃'),
+        greaterThan(MacCmsResolver.scoreMatch(recap, '鬼灭之刃')),
+      );
+      const MacCmsVod exactRecap = MacCmsVod(
+        id: '3',
+        name: '葬送的芙莉莲[电影解说]',
+        typeName: '电影解说',
+      );
+      const MacCmsVod exact = MacCmsVod(
+        id: '4',
+        name: '葬送的芙莉莲',
+        typeName: '日韩动漫',
+      );
+      expect(
+        MacCmsResolver.scoreMatch(exact, '葬送的芙莉莲'),
+        greaterThan(MacCmsResolver.scoreMatch(exactRecap, '葬送的芙莉莲')),
+      );
+    });
+
     test('Bangumi name_cn pick', () {
       const String body = '{"results":2,"list":['
           '{"id":1,"name":"呪術廻戦 懐玉・玉折","name_cn":"咒术回战 怀玉·玉折"},'

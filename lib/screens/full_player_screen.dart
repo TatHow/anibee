@@ -1464,6 +1464,25 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     }
   }
 
+  /// 2.5.1: diagnostic line under "Couldn't load episode": which
+  /// source and host failed and what mpv said, so a failing source
+  /// can be told apart from a dead connection.
+  String? _errorDetail() {
+    final String? err = widget.trailer.loadError;
+    final ResolvedStream? s = _currentStream;
+    final List<String> parts = <String>[];
+    if (s != null) {
+      final String host = Uri.tryParse(s.url)?.host ?? '';
+      parts.add(host.isEmpty ? s.source : '${s.source} · $host');
+    }
+    if (err != null && err.trim().isNotEmpty) {
+      String e = err.trim();
+      if (e.length > 300) e = '${e.substring(0, 300)}…';
+      parts.add(e);
+    }
+    return parts.isEmpty ? null : parts.join('\n');
+  }
+
   /// 0.2.27 — the error screen's Retry re-resolves FRESH URLs
   /// instead of replaying the dead one (`trailer.retry()` only
   /// re-opens the same signed URL that just died). Without a
@@ -4045,6 +4064,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
               if (hasError)
                 _ErrorState(
                   accent: accent,
+                  detail: _errorDetail(),
                   onRetry: () => unawaited(_retryLoad()),
                 ),
               if (_resolving)
@@ -5393,10 +5413,18 @@ class _GestureHudState extends State<_GestureHud> {
 }
 
 class _ErrorState extends StatelessWidget {
-  const _ErrorState({required this.accent, required this.onRetry});
+  const _ErrorState({
+    required this.accent,
+    required this.onRetry,
+    this.detail,
+  });
 
   final Color accent;
   final VoidCallback onRetry;
+
+  /// 2.5.1: what the player actually reported (source, host, mpv
+  /// error), selectable so it can be screenshotted or copied.
+  final String? detail;
 
   @override
   Widget build(BuildContext context) {
@@ -5429,6 +5457,15 @@ class _ErrorState extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white70, fontSize: 14),
               ),
+              if (detail != null && detail!.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 10),
+                SelectableText(
+                  detail!,
+                  textAlign: TextAlign.center,
+                  maxLines: 6,
+                  style: const TextStyle(color: Colors.white38, fontSize: 11),
+                ),
+              ],
               const SizedBox(height: 20),
               ElevatedButton(
                 onPressed: onRetry,

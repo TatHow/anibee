@@ -111,11 +111,25 @@ class MacCmsResolver {
         return null;
       }
       final String langTag = _isDubName(vod.name) ? '国语' : '中字';
+      // 2.5.1: the same episode from the vod's other direct play
+      // groups (another CDN) rides along as a variant, so a CDN
+      // that refuses the connection can be switched from the
+      // player's quality list.
+      final List<StreamVariant> variants = <StreamVariant>[
+        StreamVariant(url: ep.url, qualityLabel: group.from),
+        for (final MacCmsPlayGroup g in groups)
+          if (g != group && g.isDirect)
+            if (pickEpisode(g.episodes, episodeNumber, isMovie: anime.isMovie)
+                case final MacCmsEpisode alt)
+              if (alt.url != ep.url)
+                StreamVariant(url: alt.url, qualityLabel: g.from),
+      ];
       return ResolvedStream(
         url: ep.url,
         label: '$name ${vod.name} ${ep.label} $langTag',
         source: name,
         headers: <String, String>{'User-Agent': _ua},
+        variants: variants.length > 1 ? variants : const <StreamVariant>[],
       );
     } catch (e) {
       lastError ??= '$name failed: $e';
@@ -319,6 +333,9 @@ class MacCmsResolver {
     if (wantDub && dubName) score += 30;
     if (!wantDub && dubName) score -= 30;
     if (v.remarks.contains('预告')) score -= 50;
+    // Resource APIs list "[电影解说]" commentary/recap videos under
+    // the same title (type 电影解说); they are not the anime.
+    if (type.contains('解说') || v.name.contains('解说')) score -= 80;
     return score;
   }
 

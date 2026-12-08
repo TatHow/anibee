@@ -600,13 +600,8 @@ class _DetailScreenState extends State<DetailScreen> {
       // all, so a Dub-with-no-Hindi failure showed a generic
       // message instead of "has no Hindi audio for this episode
       // (it carries: ...) — try another server."
-      final String? serverError = switch (_store.preferredServer) {
-        'AnimeSalt' => _services.animesalt.lastError,
-        'Anime-Sama' => _services.animesama.lastError,
-        'AniSuge' => _services.anisuge.lastError,
-        'AniKage' => _services.anikage.lastError,
-        _ => _services.miruro.lastError,
-      };
+      final String? serverError =
+          _services.lastErrorFor(_store.preferredServer);
       await _showResolveError(
         serverError ??
             _services.anisuge.lastError ??

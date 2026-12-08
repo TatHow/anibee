@@ -60,7 +60,18 @@ class AnisugeResolver {
   /// injected (tests), so mock clients see its requests too.
   final MiruroResolver _megaplay;
 
-  static const String _base = 'https://anisuge.tv';
+  static const String defaultBase = 'https://anisuge.tv';
+
+  /// Site address. Defaults to [defaultBase]; the Sources screen can
+  /// point it at a new domain (manual override or a recommended
+  /// mirror) while the app runs — no rebuild needed.
+  String get baseUrl => _base;
+  set baseUrl(String? value) {
+    final String v = (value ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+    _base = v.isEmpty ? defaultBase : v;
+  }
+
+  String _base = defaultBase;
   static const String _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';

@@ -100,7 +100,18 @@ class AnimeSaltResolver {
   final http.Client _client;
   final AniListService _anilist;
 
-  static const String _base = 'https://animesalt.cx';
+  static const String defaultBase = 'https://animesalt.cx';
+
+  /// Site address. Defaults to [defaultBase]; the Sources screen can
+  /// point it at a new domain (manual override or a recommended
+  /// mirror) while the app runs — no rebuild needed.
+  String get baseUrl => _base;
+  set baseUrl(String? value) {
+    final String v = (value ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+    _base = v.isEmpty ? defaultBase : v;
+  }
+
+  String _base = defaultBase;
   static const String _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -264,7 +275,7 @@ class AnimeSaltResolver {
       // The ajax list came back but has no such episode —
       // fall through to the page HTML before giving up.
     }
-    for (final AnimeSaltEpisode ep in parseEpisodeBlocks(seriesHtml)) {
+    for (final AnimeSaltEpisode ep in parseEpisodeBlocks(seriesHtml, base: _base)) {
       if (ep.season == season && ep.episode == episodeNumber) {
         return ep.url;
       }
@@ -296,7 +307,7 @@ class AnimeSaltResolver {
           )
           .timeout(const Duration(seconds: 12));
       if (resp.statusCode != 200) return <AnimeSaltEpisode>[];
-      return parseEpisodeBlocks(resp.body);
+      return parseEpisodeBlocks(resp.body, base: _base);
     } catch (_) {
       return <AnimeSaltEpisode>[];
     }
@@ -354,7 +365,7 @@ class AnimeSaltResolver {
             )
             .timeout(const Duration(seconds: 12));
         if (resp.statusCode != 200) continue;
-        final List<AnimeSaltHit> hits = parseSearchResults(resp.body);
+        final List<AnimeSaltHit> hits = parseSearchResults(resp.body, base: _base);
         final String normVariant = normalizeTitle(_stripParens(variant));
         for (final AnimeSaltHit hit in hits) {
           if (normalizeTitle(_stripParens(hit.title)) == normVariant) {
@@ -373,7 +384,10 @@ class AnimeSaltResolver {
   /// listing: `article.post` with `h2.entry-title` and the
   /// detail link `a.lnk-blk[href]`; the URL decides the type
   /// (`/series/` vs `/movies/`).
-  static List<AnimeSaltHit> parseSearchResults(String html) {
+  static List<AnimeSaltHit> parseSearchResults(
+    String html, {
+    String base = defaultBase,
+  }) {
     final dom.Document doc = html_parser.parse(html);
     final List<AnimeSaltHit> out = <AnimeSaltHit>[];
     final Set<String> seen = <String>{};
@@ -384,7 +398,7 @@ class AnimeSaltResolver {
       if (link == null) continue;
       final String href = link.attributes['href']?.trim() ?? '';
       if (href.isEmpty || href.contains('/page/')) continue;
-      final String url = _fixUrl(href);
+      final String url = _fixUrl(href, base);
       if (!seen.add(url)) continue;
       final String title =
           article.querySelector('h2.entry-title')?.text.trim() ?? '';
@@ -400,11 +414,11 @@ class AnimeSaltResolver {
   static String _cleanTitle(String raw) =>
       raw.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-  static String _fixUrl(String url) {
+  static String _fixUrl(String url, String base) {
     if (url.startsWith('http')) return url;
     if (url.startsWith('//')) return 'https:$url';
-    if (url.startsWith('/')) return '$_base$url';
-    return '$_base/$url';
+    if (url.startsWith('/')) return '$base$url';
+    return '$base/$url';
   }
 
   // ------------------------------------------------------------ series
@@ -430,7 +444,10 @@ class AnimeSaltResolver {
   /// Episode rows: `article.episodes` (or any `article.post`)
   /// with an `/episode/<slug>-<season>x<ep>/` link. Pure —
   /// unit-tested against the recorded series + ajax pages.
-  static List<AnimeSaltEpisode> parseEpisodeBlocks(String html) {
+  static List<AnimeSaltEpisode> parseEpisodeBlocks(
+    String html, {
+    String base = defaultBase,
+  }) {
     final dom.Document doc = html_parser.parse(html);
     final List<AnimeSaltEpisode> out = <AnimeSaltEpisode>[];
     final Set<String> seen = <String>{};
@@ -441,7 +458,7 @@ class AnimeSaltResolver {
       if (link == null) continue;
       final String href = link.attributes['href']?.trim() ?? '';
       if (href.isEmpty) continue;
-      final String url = _fixUrl(href);
+      final String url = _fixUrl(href, base);
       if (!seen.add(url)) continue;
       final RegExpMatch? m =
           RegExp(r'/episode/[a-z0-9-]+-(\d+)x(\d+)/?$').firstMatch(url);

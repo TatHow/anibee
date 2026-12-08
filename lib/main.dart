@@ -5,9 +5,11 @@ import 'package:media_kit/media_kit.dart';
 
 import 'app_shell.dart';
 import 'screens/lock_screen.dart';
+import 'screens/sources_screen.dart';
 import 'services/app_services.dart';
 import 'services/error_log.dart';
 import 'services/provider_config.dart';
+import 'services/source_manager.dart';
 import 'settings_store.dart';
 import 'theme.dart';
 import 'widgets/splash_view.dart';
@@ -61,7 +63,18 @@ void main() async {
   // The config service is passed in so MAL token refresh can use the
   // config's client ID (0.2.3: client IDs live in the remote config,
   // never typed in by the user).
-  final AppServices services = AppServices.create(configService: configService);
+  // 2.5.0: configurable + recommended sources (domain overrides,
+  // custom sources, health, recommendations feed).
+  final SourceManager sourceManager = await SourceManager.load();
+  final AppServices services = AppServices.create(
+    configService: configService,
+    sourceManager: sourceManager,
+  );
+  // Pull the recommendations feed in the background (throttled to
+  // every 12 h) — never blocks launch.
+  unawaited(sourceManager.refreshFeed());
+  // Custom sources get (and keep) a row in the server list.
+  await syncCustomSources(store, sourceManager);
   // 0.2.10: local airing alerts — init once, never prompts here
   // (permission is asked once at first use from the Home airing
   // section). A failed init must never block launch.

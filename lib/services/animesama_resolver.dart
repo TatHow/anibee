@@ -126,7 +126,15 @@ class AnimeSamaResolver {
   /// The base URL this resolver is actually using (config
   /// override or the bundled fallback).
   String get baseUrl => _base;
-  final String _base;
+  set baseUrl(String? value) {
+    final String v = (value ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+    _base = v.isEmpty ? _defaultBase : v;
+  }
+
+  String _base;
+
+  /// Public alias of the bundled default (Sources screen "Reset").
+  static const String defaultBase = _defaultBase;
 
   static const String _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '

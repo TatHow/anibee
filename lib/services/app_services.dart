@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../models.dart';
 import '../settings_store.dart';
 import 'airing_notifications.dart';
@@ -9,10 +11,13 @@ import 'animesama_resolver.dart';
 import 'anisuge_resolver.dart';
 import 'debrid_service.dart';
 import 'download_service.dart';
+import 'json_api_resolver.dart';
 import 'kitsu_episodes.dart';
+import 'maccms_resolver.dart';
 import 'miruro_resolver.dart';
 import 'oauth_service.dart';
 import 'provider_config.dart';
+import 'source_manager.dart';
 import 'torrent_search.dart';
 import 'torrent_service.dart';
 
@@ -32,6 +37,7 @@ class AppServices {
     required this.airing,
     required this.airingNotifications,
     this.configService,
+    this.sourceManager,
     KitsuEpisodes? kitsuEpisodes,
     TorrentSearchService? torrentSearch,
     TorrentService? torrents,
@@ -53,9 +59,15 @@ class AppServices {
                   ?.mirrors
                   .firstOrNull,
             ),
-        animesalt = animesalt ?? AnimeSaltResolver(anilist: anilist);
+        animesalt = animesalt ?? AnimeSaltResolver(anilist: anilist) {
+    sourceManager?.onAddressesChanged = applySourceAddresses;
+    applySourceAddresses();
+  }
 
-  factory AppServices.create({ProviderConfigService? configService}) {
+  factory AppServices.create({
+    ProviderConfigService? configService,
+    SourceManager? sourceManager,
+  }) {
     final AniListService anilist = AniListService();
     return AppServices(
       anilist: anilist,
@@ -77,6 +89,152 @@ class AppServices {
       airing: AiringService(anilist: anilist),
       airingNotifications: AiringNotifications(),
       configService: configService,
+      sourceManager: sourceManager,
+    );
+  }
+
+  /// Configurable sources (2.5.0): domain overrides, custom sources,
+  /// health, recommendations. Null in tests that do not need it.
+  final SourceManager? sourceManager;
+
+  /// Push the Sources screen's effective addresses into the built-in
+  /// resolvers (manual override > feed mirror > bundled default).
+  void applySourceAddresses() {
+    final SourceManager? m = sourceManager;
+    if (m == null) return;
+    miruro.anikotoUrl = m.effectiveBase('AniKoto');
+    anisuge.baseUrl = m.effectiveBase('AniSuge');
+    anikage.baseUrl = m.effectiveBase('AniKage');
+    animesalt.baseUrl = m.effectiveBase('AnimeSalt');
+    // Anime-Sama keeps the provider-config mirror unless the user
+    // (or the feed) set one.
+    if (m.baseOrigin('Anime-Sama') != 'default') {
+      animesama.baseUrl = m.effectiveBase('Anime-Sama');
+    }
+    _customErrors.clear();
+  }
+
+  final Map<String, String?> _customErrors = <String, String?>{};
+
+  /// The last failure reason for [server] (built-in or custom).
+  String? lastErrorFor(String server) {
+    if (_customErrors.containsKey(server)) return _customErrors[server];
+    return switch (server) {
+      'AnimeSalt' => animesalt.lastError,
+      'Anime-Sama' => animesama.lastError,
+      'AniSuge' => anisuge.lastError,
+      'AniKage' => anikage.lastError,
+      _ => miruro.lastError,
+    };
+  }
+
+  /// Resolve through a user-added source's engine.
+  Future<ResolvedStream?> _resolveCustom(
+    CustomSourceDef def, {
+    required Anime anime,
+    required int episode,
+    required String subDub,
+  }) async {
+    ResolvedStream? out;
+    String? error;
+    switch (def.kind) {
+      case SourceKind.maccms:
+        final MacCmsResolver r = MacCmsResolver(
+          name: def.name,
+          apiBase: def.baseUrl,
+          preferFrom: def.options['preferFrom'],
+          anilist: anilist,
+          titles: _chineseTitles,
+        );
+        out = await r.resolve(
+          anime: anime,
+          episodeNumber: episode,
+          subDub: subDub,
+        );
+        error = r.lastError;
+      case SourceKind.jsonApi:
+        final JsonApiResolver r = JsonApiResolver(
+          name: def.name,
+          urlTemplate: def.options['urlTemplate'] ?? '',
+          streamPath: (def.options['streamPath'] ?? '').isEmpty
+              ? 'url'
+              : def.options['streamPath']!,
+          subtitlesPath: (def.options['subtitlesPath'] ?? '').isEmpty
+              ? null
+              : def.options['subtitlesPath'],
+          referer: def.options['referer'],
+          anilist: anilist,
+        );
+        out = await r.resolve(
+          anime: anime,
+          episodeNumber: episode,
+          subDub: subDub,
+        );
+        error = r.lastError;
+      case SourceKind.anisuge:
+        final AnisugeResolver r = AnisugeResolver(
+          anilist: anilist,
+          megaplay: miruro,
+        )..baseUrl = def.baseUrl;
+        out = _relabel(
+          await r.resolve(anime: anime, episodeNumber: episode, subDub: subDub),
+          'AniSuge',
+          def.name,
+        );
+        error = r.lastError?.replaceAll('AniSuge', def.name);
+      case SourceKind.anikage:
+        final AnikageResolver r = AnikageResolver(anilist: anilist)
+          ..baseUrl = def.baseUrl;
+        out = _relabel(
+          await r.resolve(anime: anime, episodeNumber: episode, subDub: subDub),
+          'AniKage',
+          def.name,
+        );
+        error = r.lastError?.replaceAll('AniKage', def.name);
+      case SourceKind.anikoto:
+        final MiruroResolver r = MiruroResolver(anilist: anilist)
+          ..anikotoUrl = def.baseUrl;
+        out = _relabel(
+          await r.resolve(
+            anime: anime,
+            episodeNumber: episode,
+            subDub: subDub,
+            server: 'AniKoto',
+            fallback: false,
+          ),
+          'Anikoto',
+          def.name,
+        );
+        error = r.lastError?.replaceAll('AniKoto', def.name);
+      case SourceKind.animesama:
+        final AnimeSamaResolver r = AnimeSamaResolver(
+          anilist: anilist,
+          baseUrl: def.baseUrl,
+        );
+        out = _relabel(
+          await r.resolve(anime: anime, episodeNumber: episode, subDub: subDub),
+          'Anime-Sama',
+          def.name,
+        );
+        error = r.lastError?.replaceAll('Anime-Sama', def.name);
+    }
+    _customErrors[def.name] = out == null
+        ? (error ?? '${def.name} found nothing for episode $episode.')
+        : null;
+    return out;
+  }
+
+  final ChineseTitleLookup _chineseTitles = ChineseTitleLookup();
+
+  static ResolvedStream? _relabel(ResolvedStream? s, String from, String to) {
+    if (s == null) return null;
+    return ResolvedStream(
+      url: s.url,
+      label: s.label.replaceAll(from, to),
+      source: to,
+      headers: s.headers,
+      variants: s.variants,
+      subtitles: s.subtitles,
     );
   }
 
@@ -195,6 +353,51 @@ class AppServices {
       );
     }
     final String chosen = server ?? store.preferredServer;
+    final ResolvedStream? stream = await _resolveOnline(
+      chosen,
+      anime: anime,
+      episode: episode,
+      subDub: subDub,
+      store: store,
+    );
+    // Health (2.5.0): every real outcome feeds the Sources screen's
+    // "last worked" / "failing" status and its suggestions. A
+    // cancelled resolve is not a failure.
+    if (isCancelled?.call() != true) {
+      // A stream served by the fallback server means the chosen
+      // one failed.
+      final bool chosenOk = stream != null &&
+          stream.source.toLowerCase() == chosen.toLowerCase();
+      unawaited(
+        sourceManager?.recordResolve(
+          chosen,
+          ok: chosenOk,
+          error: chosenOk
+              ? null
+              : (lastErrorFor(chosen) ?? 'Fell back to ${stream?.source}.'),
+        ),
+      );
+    }
+    return stream;
+  }
+
+  Future<ResolvedStream?> _resolveOnline(
+    String chosen, {
+    required Anime anime,
+    required int episode,
+    required String subDub,
+    required SettingsStore store,
+  }) async {
+    _customErrors.remove(chosen);
+    final CustomSourceDef? custom = sourceManager?.customByName(chosen);
+    if (custom != null) {
+      return _resolveCustom(
+        custom,
+        anime: anime,
+        episode: episode,
+        subDub: subDub,
+      );
+    }
     if (chosen == 'AnimeSalt') {
       return animesalt.resolve(
         anime: anime,

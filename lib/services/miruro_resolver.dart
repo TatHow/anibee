@@ -107,7 +107,18 @@ class MiruroResolver {
   final AniListService _anilist;
 
   static const String _justAnimeApi = 'https://core.justanime.to/api/watch';
-  static const String _anikotoUrl = 'https://anikoto.cz';
+
+  /// AniKoto site address (the AniKoto server + Miruro's fallback).
+  /// Mutable so the Sources screen can move it to a new domain at
+  /// runtime; [defaultAnikotoUrl] is the bundled default.
+  static const String defaultAnikotoUrl = 'https://anikoto.cz';
+  String get anikotoUrl => _anikotoUrl;
+  set anikotoUrl(String? value) {
+    final String v = (value ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+    _anikotoUrl = v.isEmpty ? defaultAnikotoUrl : v;
+  }
+
+  String _anikotoUrl = defaultAnikotoUrl;
   static const String _megaHost = 'https://megaplay.buzz';
   static const String _megaReferer = 'https://megaplay.buzz/';
 

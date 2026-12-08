@@ -362,6 +362,40 @@ void main() {
       );
     });
 
+    test('current CDN hosts come from the newest uploads', () {
+      const List<MacCmsVod> vods = <MacCmsVod>[
+        MacCmsVod(
+          id: '1',
+          name: 'old',
+          playUrl: '第01集\$https://v.cdnlz14.com/20230930/1_a/index.m3u8',
+        ),
+        MacCmsVod(
+          id: '2',
+          name: 'new',
+          playUrl: 'HD中字\$https://v.lz15uu.com/share/abc\$\$\$'
+              'HD中字\$https://v.lz15uu.com/20260628/2_b/index.m3u8',
+        ),
+        MacCmsVod(
+          id: '3',
+          name: 'mid',
+          playUrl: '第01集\$https://v.lzcdn31.com/20251229/3_c/index.m3u8#'
+              '第02集\$https://v.lzcdn31.com/20251229/3_d/index.m3u8',
+        ),
+      ];
+      expect(MacCmsResolver.currentHosts(vods).toList(),
+          <String>['v.lz15uu.com', 'v.lzcdn31.com', 'v.cdnlz14.com']);
+      expect(
+        MacCmsResolver.swapHost(
+            'https://v.cdnlz14.com/20230930/1_a/index.m3u8', 'v.lz15uu.com'),
+        'https://v.lz15uu.com/20230930/1_a/index.m3u8',
+      );
+      expect(
+        MacCmsResolver.swapHost(
+            'https://v.lz15uu.com/x/index.m3u8', 'v.lz15uu.com'),
+        isNull,
+      );
+    });
+
     test('Bangumi name_cn pick', () {
       const String body = '{"results":2,"list":['
           '{"id":1,"name":"呪術廻戦 懐玉・玉折","name_cn":"咒术回战 怀玉·玉折"},'
@@ -409,6 +443,9 @@ void main() {
           expect(r.url.queryParameters['ac'], 'detail');
           return http.Response.bytes(utf8.encode(_vodJson), 200);
         }
+        if (r.url.host == 'v.example.com') {
+          return http.Response('#EXTM3U\n#EXT-X-VERSION:3\n', 200);
+        }
         return http.Response('', 404);
       });
       final MacCmsResolver resolver = MacCmsResolver(
@@ -429,6 +466,82 @@ void main() {
       expect(stream.label, contains('中字'));
       final String search = calls.firstWhere((String c) => c.contains('cj.example.com'));
       expect(Uri.parse(search).queryParameters['wd'], '咒术回战 第二季');
+    });
+
+    test('dead CDN host falls back to the host newer entries use',
+        () async {
+      const String json = '''
+{"code":1,"list":[
+ {"vod_id":21,"vod_name":"咒术回战 第二季","type_name":"日韩动漫",
+  "vod_play_from":"lzm3u8",
+  "vod_play_url":"第01集\$https://v.old.example/20230701/1/index.m3u8#第02集\$https://v.old.example/20230708/2/index.m3u8"},
+ {"vod_id":22,"vod_name":"另一部动画","type_name":"日韩动漫",
+  "vod_play_from":"lzm3u8",
+  "vod_play_url":"第01集\$https://v.new.example/20261201/9/index.m3u8"}
+]}
+''';
+      final List<String> probed = <String>[];
+      final MockClient client = MockClient((http.Request r) async {
+        if (r.url.host == 'graphql.anilist.co') {
+          return http.Response('{}', 200);
+        }
+        if (r.url.host == 'api.bgm.tv') {
+          return http.Response.bytes(
+            utf8.encode('{"list":[{"name":"呪術廻戦 第2期","name_cn":"咒术回战 第二季"}]}'),
+            200,
+          );
+        }
+        if (r.url.host == 'cj.example.com') {
+          return http.Response.bytes(utf8.encode(json), 200);
+        }
+        probed.add(r.url.toString());
+        if (r.url.host == 'v.new.example') {
+          return http.Response('#EXTM3U\n', 200);
+        }
+        return http.Response('', 404);
+      });
+      final MacCmsResolver resolver = MacCmsResolver(
+        name: '量子资源',
+        apiBase: 'https://cj.example.com/api.php/provide/vod/',
+        client: client,
+        anilist: AniListService(client: client),
+      );
+      final dynamic stream = await resolver.resolve(
+        anime: _anime(),
+        episodeNumber: 2,
+        subDub: 'Sub',
+      );
+      expect(resolver.lastError, isNull);
+      expect(stream.url, 'https://v.new.example/20230708/2/index.m3u8');
+      expect(probed.first, 'https://v.old.example/20230708/2/index.m3u8');
+    });
+
+    test('every host dead gives a clear error', () async {
+      final MockClient client = MockClient((http.Request r) async {
+        if (r.url.host == 'api.bgm.tv') {
+          return http.Response.bytes(
+            utf8.encode('{"list":[{"name":"呪術廻戦 第2期","name_cn":"咒术回战 第二季"}]}'),
+            200,
+          );
+        }
+        if (r.url.host == 'cj.example.com') {
+          return http.Response.bytes(utf8.encode(_vodJson), 200);
+        }
+        return http.Response('', 404);
+      });
+      final MacCmsResolver resolver = MacCmsResolver(
+        name: '量子资源',
+        apiBase: 'https://cj.example.com/api.php/provide/vod/',
+        client: client,
+        anilist: AniListService(client: client),
+      );
+      final dynamic stream = await resolver.resolve(
+        anime: _anime(),
+        episodeNumber: 2,
+        subDub: 'Sub',
+      );
+      expect(stream, isNull);
+      expect(resolver.lastError, contains('v.example.com: HTTP 404'));
     });
 
     test('no match gives an honest error', () async {

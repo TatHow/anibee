@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -71,8 +72,12 @@ class MacCmsResolver {
       final bool wantDub = subDub == 'Dub';
       MacCmsVod? best;
       int bestScore = 0;
+      // 2.5.2: every vod seen in the search answers — their play
+      // URLs reveal which CDN hosts the source serves from today.
+      final List<MacCmsVod> seen = <MacCmsVod>[];
       for (final String q in queries) {
         final List<MacCmsVod> vods = await _search(q);
+        seen.addAll(vods);
         for (final MacCmsVod v in vods) {
           final int s = scoreMatch(v, q, wantDub: wantDub);
           if (s > bestScore) {
@@ -111,30 +116,111 @@ class MacCmsResolver {
         return null;
       }
       final String langTag = _isDubName(vod.name) ? '国语' : '中字';
-      // 2.5.1: the same episode from the vod's other direct play
-      // groups (another CDN) rides along as a variant, so a CDN
-      // that refuses the connection can be switched from the
-      // player's quality list.
-      final List<StreamVariant> variants = <StreamVariant>[
-        StreamVariant(url: ep.url, qualityLabel: group.from),
+      // 2.5.2 (Frieren EP1 on 量子资源, phone report: mpv "Failed to
+      // open https://v.cdnlz14.com/20230930/…/index.m3u8"): older
+      // entries keep links on CDN hosts the source has since moved
+      // off. Check each candidate from the phone before handing it
+      // to the player: this episode in every direct play group,
+      // then the same path on the hosts the source's newer entries
+      // use. The first that answers with a playlist plays.
+      final List<({String url, String label})> candidates =
+          <({String url, String label})>[
+        (url: ep.url, label: group.from),
         for (final MacCmsPlayGroup g in groups)
           if (g != group && g.isDirect)
             if (pickEpisode(g.episodes, episodeNumber, isMovie: anime.isMovie)
                 case final MacCmsEpisode alt)
-              if (alt.url != ep.url)
-                StreamVariant(url: alt.url, qualityLabel: g.from),
+              (url: alt.url, label: g.from),
       ];
-      return ResolvedStream(
-        url: ep.url,
-        label: '$name ${vod.name} ${ep.label} $langTag',
-        source: name,
-        headers: <String, String>{'User-Agent': _ua},
-        variants: variants.length > 1 ? variants : const <StreamVariant>[],
-      );
+      final Set<String> hosts = currentHosts(seen);
+      for (final ({String url, String label}) c in candidates.toList()) {
+        for (final String h in hosts) {
+          final String? moved = swapHost(c.url, h);
+          if (moved != null) candidates.add((url: moved, label: '${c.label} $h'));
+        }
+      }
+      final List<String> tried = <String>[];
+      final Set<String> done = <String>{};
+      for (final ({String url, String label}) c in candidates) {
+        if (!done.add(c.url)) continue;
+        if (done.length > 8) break;
+        final String? why = await _probe(c.url);
+        if (why == null) {
+          return ResolvedStream(
+            url: c.url,
+            label: '$name ${vod.name} ${ep.label} $langTag',
+            source: name,
+            headers: <String, String>{'User-Agent': _ua},
+          );
+        }
+        tried.add('${Uri.tryParse(c.url)?.host ?? c.url}: $why');
+      }
+      lastError = '$name found "${vod.name}" ${ep.label}, but its video '
+          'host did not answer from your network '
+          '(${tried.take(3).join('; ')}).';
+      return null;
     } catch (e) {
       lastError ??= '$name failed: $e';
       return null;
     }
+  }
+
+  /// Null when [url] answers with an HLS playlist (or a video
+  /// file), else a short reason ("HTTP 404", "no answer").
+  Future<String?> _probe(String url) async {
+    try {
+      final http.Request req = http.Request('GET', Uri.parse(url))
+        ..headers['User-Agent'] = _ua
+        ..headers['Range'] = 'bytes=0-4095';
+      final http.StreamedResponse resp =
+          await _client.send(req).timeout(const Duration(seconds: 6));
+      final List<int> head = <int>[];
+      await for (final List<int> chunk
+          in resp.stream.timeout(const Duration(seconds: 6))) {
+        head.addAll(chunk);
+        if (head.length >= 512) break;
+      }
+      if (resp.statusCode != 200 && resp.statusCode != 206) {
+        return 'HTTP ${resp.statusCode}';
+      }
+      final String text = utf8.decode(head, allowMalformed: true).trimLeft();
+      if (url.toLowerCase().split('?').first.endsWith('.mp4')) return null;
+      if (text.startsWith('#EXTM3U')) return null;
+      return 'not a playlist';
+    } on TimeoutException {
+      return 'timed out';
+    } catch (e) {
+      final String m = '$e';
+      return m.length > 60 ? m.substring(0, 60) : m;
+    }
+  }
+
+  /// Hosts of the direct m3u8 links in [vods], newest upload first
+  /// (MacCMS CDN paths start with the upload date, /20260628/…).
+  /// Pure, unit-tested.
+  static Set<String> currentHosts(List<MacCmsVod> vods) {
+    final Map<String, String> newest = <String, String>{};
+    final RegExp link = RegExp(r'https?://([^/\s#$]+)/(\d{8})/[^#$\s]*\.m3u8');
+    for (final MacCmsVod v in vods) {
+      for (final RegExpMatch m in link.allMatches(v.playUrl)) {
+        final String host = m.group(1)!.toLowerCase();
+        final String date = m.group(2)!;
+        if ((newest[host] ?? '').compareTo(date) < 0) newest[host] = date;
+      }
+    }
+    final List<String> sorted = newest.keys.toList()
+      ..sort((String a, String b) => newest[b]!.compareTo(newest[a]!));
+    return sorted.take(4).toSet();
+  }
+
+  /// [url] with its host replaced by [host]; null when unchanged or
+  /// not a URL. Pure.
+  static String? swapHost(String url, String host) {
+    final Uri? u = Uri.tryParse(url);
+    if (u == null || u.host.isEmpty || u.host.toLowerCase() == host) {
+      return null;
+    }
+    return u.replace(host: host).toString();
   }
 
   // ------------------------------------------------------------ search

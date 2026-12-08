@@ -141,28 +141,51 @@ class MacCmsResolver {
       }
       final List<String> tried = <String>[];
       final Set<String> done = <String>{};
+      // 2.5.4 (phone report, US 5G: 非凡's vip.ffzy-plays.com and
+      // super.ffzy-online6.com both HTTP 403): a 403 can be hotlink
+      // protection rather than a region block, so a refused link is
+      // retried with the Referers the source's own web player sends
+      // (the vod's share page, then the CDN's own origin) and with
+      // the player's default agent. The first header set that gets
+      // a playlist is the one the player uses.
+      final String? sharePage = _sharePageFor(groups, episodeNumber,
+          isMovie: anime.isMovie);
       for (final ({String url, String label}) c in candidates) {
         if (!done.add(c.url)) continue;
         if (done.length > 8) break;
-        final String? why = await _probe(c.url);
-        if (why == null) {
-          return ResolvedStream(
-            url: c.url,
-            label: '$name ${vod.name} ${ep.label} $langTag',
-            source: name,
-            headers: <String, String>{'User-Agent': _ua},
-          );
+        String? why;
+        for (final Map<String, String> h
+            in headerVariants(c.url, sharePage: sharePage)) {
+          why = await _probe(c.url, h);
+          if (why == null) {
+            return ResolvedStream(
+              url: c.url,
+              label: '$name ${vod.name} ${ep.label} $langTag',
+              source: name,
+              headers: h,
+            );
+          }
+          if (why != 'HTTP 403') break;
         }
         tried.add('${Uri.tryParse(c.url)?.host ?? c.url}: $why');
       }
-      lastError = tried.isNotEmpty &&
-              tried.every((String t) => t.endsWith('HTTP 404'))
+      final bool allGone =
+          tried.isNotEmpty && tried.every((String t) => t.endsWith('HTTP 404'));
+      final bool allRefused =
+          tried.isNotEmpty && tried.every((String t) => t.endsWith('HTTP 403'));
+      lastError = allGone
           ? '$name lists "${vod.name}" ${ep.label}, but the video file '
               'has been removed from its hosts (HTTP 404). Try another '
               'source.'
-          : '$name found "${vod.name}" ${ep.label}, but its video '
-              'host did not answer from your network '
-              '(${tried.take(3).join('; ')}).';
+          : allRefused
+              ? '$name found "${vod.name}" ${ep.label}, but its video '
+                  'hosts refuse your connection (HTTP 403: '
+                  '${tried.map((String t) => t.split(':').first).take(3).join(', ')}). '
+                  'This library likely blocks your region; a VPN to Asia '
+                  'or another source may work.'
+              : '$name found "${vod.name}" ${ep.label}, but its video '
+                  'host did not answer from your network '
+                  '(${tried.take(3).join('; ')}).';
       return null;
     } catch (e) {
       lastError ??= '$name failed: $e';
@@ -172,10 +195,10 @@ class MacCmsResolver {
 
   /// Null when [url] answers with an HLS playlist (or a video
   /// file), else a short reason ("HTTP 404", "no answer").
-  Future<String?> _probe(String url) async {
+  Future<String?> _probe(String url, Map<String, String> headers) async {
     try {
       final http.Request req = http.Request('GET', Uri.parse(url))
-        ..headers['User-Agent'] = _ua
+        ..headers.addAll(headers)
         ..headers['Range'] = 'bytes=0-4095';
       final http.StreamedResponse resp =
           await _client.send(req).timeout(const Duration(seconds: 6));
@@ -198,6 +221,46 @@ class MacCmsResolver {
       final String m = '$e';
       return m.length > 60 ? m.substring(0, 60) : m;
     }
+  }
+
+  /// The share-page (web player) URL for [episodeNumber] from the
+  /// vod's non-direct play group, if it has one.
+  static String? _sharePageFor(
+    List<MacCmsPlayGroup> groups,
+    int episodeNumber, {
+    bool isMovie = false,
+  }) {
+    for (final MacCmsPlayGroup g in groups) {
+      if (g.isDirect) continue;
+      final MacCmsEpisode? e =
+          pickEpisode(g.episodes, episodeNumber, isMovie: isMovie);
+      if (e != null) return e.url;
+    }
+    return null;
+  }
+
+  /// Header sets to try on a link, in order: Safari agent; with the
+  /// share page as Referer; with the CDN origin as Referer (+Origin);
+  /// the player's own default agent. Pure, unit-tested.
+  static List<Map<String, String>> headerVariants(
+    String url, {
+    String? sharePage,
+  }) {
+    final Uri? u = Uri.tryParse(url);
+    final String origin =
+        u == null || u.host.isEmpty ? '' : '${u.scheme}://${u.host}';
+    return <Map<String, String>>[
+      <String, String>{'User-Agent': _ua},
+      if (sharePage != null && sharePage.isNotEmpty)
+        <String, String>{'User-Agent': _ua, 'Referer': sharePage},
+      if (origin.isNotEmpty)
+        <String, String>{
+          'User-Agent': _ua,
+          'Referer': '$origin/',
+          'Origin': origin,
+        },
+      <String, String>{'User-Agent': 'Lavf/61.7.100'},
+    ];
   }
 
   /// Hosts of the direct m3u8 links in [vods], newest upload first

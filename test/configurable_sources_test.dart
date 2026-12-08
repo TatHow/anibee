@@ -516,6 +516,64 @@ void main() {
       expect(probed.first, 'https://v.old.example/20230708/2/index.m3u8');
     });
 
+    test('a 403 link is retried with the share page as Referer', () async {
+      final MockClient client = MockClient((http.Request r) async {
+        if (r.url.host == 'api.bgm.tv') {
+          return http.Response.bytes(
+            utf8.encode('{"list":[{"name":"呪術廻戦 第2期","name_cn":"咒术回战 第二季"}]}'),
+            200,
+          );
+        }
+        if (r.url.host == 'cj.example.com') {
+          return http.Response.bytes(utf8.encode(_vodJson), 200);
+        }
+        if (r.url.host == 'v.example.com' &&
+            r.headers['Referer'] == 'https://v.example.com/share/b') {
+          return http.Response('#EXTM3U\n', 200);
+        }
+        return http.Response('', 403);
+      });
+      final MacCmsResolver resolver = MacCmsResolver(
+        name: '非凡资源',
+        apiBase: 'https://cj.example.com/api.php/provide/vod/',
+        client: client,
+        anilist: AniListService(client: client),
+      );
+      final dynamic stream = await resolver.resolve(
+        anime: _anime(),
+        episodeNumber: 2,
+        subDub: 'Sub',
+      );
+      expect(resolver.lastError, isNull);
+      expect(stream.headers['Referer'], 'https://v.example.com/share/b');
+    });
+
+    test('every link refused says region block', () async {
+      final MockClient client = MockClient((http.Request r) async {
+        if (r.url.host == 'api.bgm.tv') {
+          return http.Response.bytes(
+            utf8.encode('{"list":[{"name":"呪術廻戦 第2期","name_cn":"咒术回战 第二季"}]}'),
+            200,
+          );
+        }
+        if (r.url.host == 'cj.example.com') {
+          return http.Response.bytes(utf8.encode(_vodJson), 200);
+        }
+        return http.Response('', 403);
+      });
+      final MacCmsResolver resolver = MacCmsResolver(
+        name: '非凡资源',
+        apiBase: 'https://cj.example.com/api.php/provide/vod/',
+        client: client,
+        anilist: AniListService(client: client),
+      );
+      expect(
+        await resolver.resolve(anime: _anime(), episodeNumber: 2, subDub: 'Sub'),
+        isNull,
+      );
+      expect(resolver.lastError, contains('blocks your region'));
+    });
+
     test('every host dead gives a clear error', () async {
       final MockClient client = MockClient((http.Request r) async {
         if (r.url.host == 'api.bgm.tv') {

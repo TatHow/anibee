@@ -21,6 +21,7 @@ import '../services/assrt_subtitles.dart';
 import '../services/cast_relay.dart';
 import '../services/cast_service.dart';
 import '../services/download_service.dart';
+import '../services/subtitle_translator.dart';
 import '../services/miruro_resolver.dart';
 import '../services/torrent_service.dart';
 import '../settings_store.dart';
@@ -1540,6 +1541,25 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
         season: widget.anime.seasonNumber,
       );
       if (!mounted) return;
+    }
+    // 2.4.13: no account needed — translate the episode's own
+    // English track (timed to this exact video) into Chinese.
+    if (pick == null && zh != null) {
+      final SubtitleInfo? english =
+          stream.subtitles
+              .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
+              .firstOrNull ??
+          fetched
+              .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
+              .firstOrNull;
+      if (english != null) {
+        pick = await SubtitleTranslator().translate(
+          english,
+          zh,
+          headers: stream.headers,
+        );
+        if (!mounted) return;
+      }
     }
     if (pick == null) {
       // English: the preference itself, or Chinese's fallback —

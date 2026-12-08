@@ -328,7 +328,10 @@ class SettingsScreen extends StatelessWidget {
                       onTap: () => Navigator.of(context).push(
                         SmoothPageRoute<void>(
                           builder: (BuildContext context) =>
-                              SourcesScreen(store: store),
+                              SourcesScreen(
+                                store: store,
+                                sources: services.sourceManager,
+                              ),
                         ),
                       ),
                     ),

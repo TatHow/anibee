@@ -57,6 +57,35 @@ raw URL would 404 without auth).
   next launch, no app update. Big changes (redesign, stricter Cloudflare)
   still need an app update.
 
+## Configurable + recommended sources (2.5.0)
+
+Settings > Sources now lets you:
+
+- **Move a built-in source to a new domain** (tap it). AniKoto, AniSuge,
+  AniKage, Anime-Sama and AnimeSalt take any address; Miruro resolves
+  through a fixed API so it has none.
+- **Add a custom source.** A custom source = a site address + an engine
+  the app already has: a MacCMS (苹果CMS) `…/api.php/provide/vod/` resource
+  API (most Chinese sites; anime there is usually 中字, Chinese subs burned
+  in; titles are looked up in Chinese via Bangumi), a clone of
+  AniSuge / AniKoto / AniKage / Anime-Sama, or a JSON API that returns a
+  stream URL (`{anilistId}`, `{episode}`, `{type}` placeholders + a dot
+  path such as `sources.0.url`). A site with its own unique scraping
+  needs code in the app — it cannot be added from Settings.
+- **See health.** Every source shows online / Cloudflare / down / moved,
+  plus "played 2h ago" or "failed 3× in a row" from real plays. Checks
+  run when you open the screen (at most every 6 h) or on pull-to-refresh.
+- **Get suggestions:** a domain that now redirects elsewhere, a dead
+  source (with an online mirror when the feed knows one), a preferred
+  server that keeps failing while another works, retired sources.
+
+Recommendations come from [`sources-feed.json`](sources-feed.json) in this
+repo (raw URL on `main`, fetched at most every 12 h, bundled copy in
+`assets/sources_feed.json`). Edit that one file to announce a new domain
+(`builtins`), offer a new source (`recommended`, same shape as a custom
+source — tap "Copy JSON" on one in the app to get it) or retire one
+(`retired`). The feed address is editable in the app.
+
 ## Episode list (M1)
 
 - Long anime (> 24 episodes): 5-column NUMBER grid (AniWaves style) —

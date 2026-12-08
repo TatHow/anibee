@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-08T00:00:00Z",
+  "about": "AniBee recommendations feed. The app reads this file (Settings > Sources) at most every 12 hours. 'builtins' = current addresses for the built-in sources (first mirror is used unless the user set their own). 'recommended' = sources offered with an Add button; each is a custom-source definition (kind: maccms | anisuge | anikoto | anikage | animesama | json). 'retired' = sources the app should suggest disabling.",
+  "builtins": {
+    "AniKoto": { "mirrors": ["https://anikoto.cz"] },
+    "AniSuge": { "mirrors": ["https://anisuge.tv"] },
+    "AniKage": { "mirrors": ["https://anikage.cc"] },
+    "Anime-Sama": {
+      "mirrors": ["https://anime-sama.to", "https://anime-sama.tv", "https://anime-sama.si"]
+    },
+    "AnimeSalt": { "mirrors": ["https://animesalt.cx"] }
+  },
+  "recommended": [
+    {
+      "id": "maccms-lziapi",
+      "name": "量子资源",
+      "kind": "maccms",
+      "baseUrl": "https://cj.lziapi.com/api.php/provide/vod/",
+      "language": "Chinese",
+      "tagline": "Chinese subs (中字) • m3u8",
+      "description": "Large Chinese resource library. Anime is mostly 中字 (Chinese subtitles burned in); 国语 dubs where available.",
+      "tags": ["Chinese subs", "MacCMS"],
+      "options": { "preferFrom": "lzm3u8" }
+    },
+    {
+      "id": "maccms-ffzyapi",
+      "name": "非凡资源",
+      "kind": "maccms",
+      "baseUrl": "https://cj.ffzyapi.com/api.php/provide/vod/",
+      "language": "Chinese",
+      "tagline": "Chinese subs (中字) • m3u8",
+      "description": "Chinese resource library with a large anime (动漫) section, mostly 中字.",
+      "tags": ["Chinese subs", "MacCMS"],
+      "options": { "preferFrom": "ffm3u8" }
+    }
+  ],
+  "retired": []
+}

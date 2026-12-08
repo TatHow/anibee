@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:reicon_flutter/reicon_flutter.dart';
 
 import '../models.dart';
+import '../services/source_manager.dart';
 import '../settings_store.dart';
 import '../theme.dart';
 import 'polish.dart';
@@ -81,6 +82,7 @@ const Map<String, List<String>> kServerLanguages = <String, List<String>>{
 const List<String> kSheetLanguages = <String>[
   'Any',
   'Arabic',
+  'Chinese',
   'English',
   'French',
   'German',
@@ -159,8 +161,10 @@ class _ServerSheetBodyState extends State<ServerSheetBody> {
         : <String>[_filter];
     for (final ProviderSource source in widget.store.sources) {
       if (!source.enabled) continue;
-      final List<String> langs =
-          kServerLanguages[source.name] ?? const <String>['English'];
+      final String? customLang =
+          SourceManager.current?.customByName(source.name)?.language;
+      final List<String> langs = kServerLanguages[source.name] ??
+          (customLang != null ? <String>[customLang] : const <String>['English']);
       if (_language != 'Any' && !langs.contains(_language)) continue;
       for (final String variant in variants) {
         out.add((server: source.name, variant: variant));

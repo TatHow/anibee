@@ -541,7 +541,7 @@ void main() {
         subDub: 'Sub',
       );
       expect(stream, isNull);
-      expect(resolver.lastError, contains('v.example.com: HTTP 404'));
+      expect(resolver.lastError, contains('removed from its hosts'));
     });
 
     test('no match gives an honest error', () async {

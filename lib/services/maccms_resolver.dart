@@ -155,9 +155,14 @@ class MacCmsResolver {
         }
         tried.add('${Uri.tryParse(c.url)?.host ?? c.url}: $why');
       }
-      lastError = '$name found "${vod.name}" ${ep.label}, but its video '
-          'host did not answer from your network '
-          '(${tried.take(3).join('; ')}).';
+      lastError = tried.isNotEmpty &&
+              tried.every((String t) => t.endsWith('HTTP 404'))
+          ? '$name lists "${vod.name}" ${ep.label}, but the video file '
+              'has been removed from its hosts (HTTP 404). Try another '
+              'source.'
+          : '$name found "${vod.name}" ${ep.label}, but its video '
+              'host did not answer from your network '
+              '(${tried.take(3).join('; ')}).';
       return null;
     } catch (e) {
       lastError ??= '$name failed: $e';

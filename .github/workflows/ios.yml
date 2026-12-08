@@ -41,7 +41,9 @@ env:
 jobs:
   ios:
     name: iOS Build (Unsigned)
-    runs-on: macos-latest
+    # macos-15-intel: the arm64 (macos-latest) pool kept cancelling
+    # jobs for capacity on 2026-12-08. Intel images last until 2027-08.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

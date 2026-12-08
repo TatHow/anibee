@@ -391,12 +391,38 @@ class AppServices {
     _customErrors.remove(chosen);
     final CustomSourceDef? custom = sourceManager?.customByName(chosen);
     if (custom != null) {
-      return _resolveCustom(
+      final ResolvedStream? out = await _resolveCustom(
         custom,
         anime: anime,
         episode: episode,
         subDub: subDub,
       );
+      if (out != null || custom.kind != SourceKind.maccms) return out;
+      // 2.5.3 (phone report: Frieren EP1 on 量子资源 — the entry is
+      // listed but its 2023 file is gone, HTTP 404 on every host):
+      // MacCMS libraries carry the same shows, so try the user's
+      // other enabled MacCMS sources before giving up. The chosen
+      // source's own error stays recorded for the Sources screen.
+      final Set<String> enabled = store.sources
+          .where((ProviderSource s) => s.enabled)
+          .map((ProviderSource s) => s.name)
+          .toSet();
+      for (final CustomSourceDef other
+          in sourceManager?.customSources ?? const <CustomSourceDef>[]) {
+        if (other.name == custom.name ||
+            other.kind != SourceKind.maccms ||
+            !enabled.contains(other.name)) {
+          continue;
+        }
+        final ResolvedStream? alt = await _resolveCustom(
+          other,
+          anime: anime,
+          episode: episode,
+          subDub: subDub,
+        );
+        if (alt != null) return alt;
+      }
+      return null;
     }
     if (chosen == 'AnimeSalt') {
       return animesalt.resolve(

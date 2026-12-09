@@ -1,7 +1,7 @@
 name: anibee
 description: "aniBee — personal iOS anime app. Miruro-linked, AniList-powered."
 publish_to: 'none'
-version: 2.5.4+64
+version: 2.6.0+65
 
 environment:
   sdk: ^3.13.5
@@ -21,6 +21,11 @@ dependencies:
   # forked media_kit_video frame tap + native sample-buffer plugin).
   anibee_mpv_pip:
     path: packages/anibee_mpv_pip
+
+  # 2.6.0: on-device AI subtitles — Apple Foundation Models (iOS 26),
+  # Apple Translation (iOS 18) and Japanese speech recognition.
+  anibee_ai_subs:
+    path: packages/anibee_ai_subs
 
   # Reicon icons (reicon.dev, MIT) for the Settings screen.
   flutter_svg: ^2.2.3

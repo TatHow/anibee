@@ -79,6 +79,26 @@ class SubtitleTranslator {
     }
   }
 
+  /// Download a subtitle file's text (2.6.0: also used by the
+  /// on-device AI translator). Null on any failure.
+  Future<String?> downloadText(String url, Map<String, String>? headers) async {
+    try {
+      return await _download(url, headers);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Translate [lines] from [sl] to [tl] (Google codes) with the
+  /// online endpoint. Lines that fail keep their source text; null
+  /// when nothing could be translated (2.6.0: the AI translator's
+  /// online engine).
+  Future<List<String>?> translateLines(
+    List<String> lines, {
+    String sl = 'en',
+    required String tl,
+  }) => _translateAll(lines, tl, sl: sl);
+
   Future<String?> _download(String url, Map<String, String>? headers) async {
     final Uri uri = Uri.parse(url);
     if (uri.scheme == 'file') {
@@ -96,14 +116,18 @@ class SubtitleTranslator {
   /// back wrong is split and retried, and a single line that still
   /// fails keeps its English text (better than a missing cue).
   /// Null when nothing at all could be translated.
-  Future<List<String>?> _translateAll(List<String> lines, String tl) async {
+  Future<List<String>?> _translateAll(
+    List<String> lines,
+    String tl, {
+    String sl = 'en',
+  }) async {
     final List<String> out = List<String>.of(lines);
     int translatedCount = 0;
     final List<List<int>> batches = batchIndexes(lines, batchChars);
     Future<void> run(List<int> idx) async {
       final List<String>? got = await _translateBatch(<String>[
         for (final int i in idx) lines[i],
-      ], tl);
+      ], tl, sl);
       if (got != null) {
         for (int k = 0; k < idx.length; k++) {
           out[idx[k]] = got[k];
@@ -126,7 +150,11 @@ class SubtitleTranslator {
     return translatedCount == 0 ? null : out;
   }
 
-  Future<List<String>?> _translateBatch(List<String> lines, String tl) async {
+  Future<List<String>?> _translateBatch(
+    List<String> lines,
+    String tl, [
+    String sl = 'en',
+  ]) async {
     try {
       final http.Response res = await _client
           .post(
@@ -134,7 +162,7 @@ class SubtitleTranslator {
                 .replace(
                   queryParameters: <String, String>{
                     'client': 'gtx',
-                    'sl': 'en',
+                    'sl': sl,
                     'tl': tl,
                     'dt': 't',
                   },

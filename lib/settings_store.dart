@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
+import 'services/ai_subs/ai_languages.dart';
 import 'services/secure_store.dart';
 import 'services/torrent_search.dart';
 
@@ -359,6 +360,32 @@ class SettingsStore extends ChangeNotifier {
   /// The player auto-selects this language's track when available.
   String subtitleLanguage = 'auto';
 
+  // --- Player: AI subtitles (2.6.0) ---
+  /// What the on-device translator works from: 'off' | 'subs'
+  /// (the English subtitle track) | 'audio' (the Japanese audio,
+  /// transcribed on the phone).
+  String aiSubSource = 'off';
+
+  /// Target language (BCP-47, see ai_languages.dart). Empty until
+  /// the user picks one; [aiSubTargetOr] supplies the default.
+  String aiSubTarget = '';
+
+  /// 'auto' | 'fm' (Apple Intelligence) | 'apple' (Apple
+  /// Translate) | 'google' (online).
+  String aiSubEngine = 'auto';
+
+  /// Show the source line under the translation.
+  bool aiSubBilingual = false;
+
+  /// The AI target language, defaulting from the subtitle language
+  /// preference and the phone's locale.
+  String get aiSubTargetOr => aiSubTarget.isNotEmpty
+      ? aiSubTarget
+      : defaultAiTarget(
+          subtitleLanguage,
+          WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag(),
+        );
+
   // --- Player: playback ---
   int doubleTapSeek = 10;
   double playbackSpeed = 1.0;
@@ -577,6 +604,10 @@ class SettingsStore extends ChangeNotifier {
     subAutoAdjust = _prefs.getBool('sub_auto_adjust') ?? true;
     subManualPercent = _prefs.getDouble('sub_manual_percent') ?? 0;
     subtitleLanguage = _prefs.getString('sub_language') ?? 'auto';
+    aiSubSource = _prefs.getString('ai_sub_source') ?? 'off';
+    aiSubTarget = _prefs.getString('ai_sub_target') ?? '';
+    aiSubEngine = _prefs.getString('ai_sub_engine') ?? 'auto';
+    aiSubBilingual = _prefs.getBool('ai_sub_bilingual') ?? false;
     doubleTapSeek = _prefs.getInt('double_tap_seek') ?? 10;
     playbackSpeed = _prefs.getDouble('playback_speed') ?? 1.0;
     gestures = _prefs.getBool('gestures') ?? true;
@@ -967,6 +998,30 @@ class SettingsStore extends ChangeNotifier {
   Future<void> setSubDelayMs(int ms) async {
     subDelayMs = ms;
     await _save('sub_delay_ms', ms);
+    notifyListeners();
+  }
+
+  Future<void> setAiSubSource(String value) async {
+    aiSubSource = value;
+    await _save('ai_sub_source', value);
+    notifyListeners();
+  }
+
+  Future<void> setAiSubTarget(String value) async {
+    aiSubTarget = value;
+    await _save('ai_sub_target', value);
+    notifyListeners();
+  }
+
+  Future<void> setAiSubEngine(String value) async {
+    aiSubEngine = value;
+    await _save('ai_sub_engine', value);
+    notifyListeners();
+  }
+
+  Future<void> setAiSubBilingual(bool value) async {
+    aiSubBilingual = value;
+    await _save('ai_sub_bilingual', value);
     notifyListeners();
   }
 

@@ -50,8 +50,9 @@ enum AiSubsCore {
   // MARK: Capabilities
 
   static func capabilities(target: String) async -> [String: Any] {
+    let os = await MainActor.run { UIDevice.current.systemVersion }
     var out: [String: Any] = [
-      "os": UIDevice.current.systemVersion,
+      "os": os,
       "foundationModels": "unsupportedOS",
       "fmSupportsTarget": false,
       "fmSupportsJapanese": false,
@@ -279,7 +280,7 @@ enum AiSubsCore {
               job.continuation.resume(throwing: error)
             }
           }
-          await onEnded()
+          onEnded()
         }
     }
   }

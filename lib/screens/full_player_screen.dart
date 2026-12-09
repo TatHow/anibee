@@ -21,7 +21,12 @@ import '../services/assrt_subtitles.dart';
 import '../services/cast_relay.dart';
 import '../services/cast_service.dart';
 import '../services/download_service.dart';
+import '../services/ai_subs/ai_languages.dart';
+import '../services/ai_subs/ai_subtitle_controller.dart';
+import '../services/ai_subs/glossary.dart';
+import '../services/ai_subs/glossary_builder.dart';
 import '../services/subtitle_translator.dart';
+import 'glossary_editor_screen.dart';
 import '../services/miruro_resolver.dart';
 import '../services/torrent_service.dart';
 import '../settings_store.dart';
@@ -450,6 +455,15 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// Chinese): one attempt per loaded stream.
   bool _subtitleFetchTried = false;
 
+  /// 2.6.0: on-device AI subtitles (translate the English track or
+  /// the transcribed Japanese audio) + the show's glossary.
+  final AiSubtitleController _ai = AiSubtitleController();
+  final GlossaryStore _glossaryStore = GlossaryStore();
+  bool _glossaryLoaded = false;
+  bool _glossaryBusy = false;
+  String _glossaryMessage = '';
+  String _aiConfig = '';
+
   /// Real AniSkip data for the current episode (0.2.4): null = no
   /// data (not fetched yet, or AniSkip has none for this episode) —
   /// the player then shows NO Skip button at all, never the old
@@ -634,6 +648,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     }
 
     _positionSub = _player.stream.position.listen(_onPosition);
+    _store.addListener(_onAiSettingsChanged);
     _durationSub = _player.stream.duration.listen((Duration d) {
       if (d > Duration.zero) _maybeRetrySkipTimes();
     });
@@ -658,6 +673,8 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _positionSub?.cancel();
+    _store.removeListener(_onAiSettingsChanged);
+    _ai.dispose();
     _durationSub?.cancel();
     _completedSub?.cancel();
     _torrentWatchdogTimer?.cancel();
@@ -698,6 +715,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   // ---------------------------------------------------------------- resume
 
   void _onPosition(Duration position) {
+    _ai.updatePosition(position);
     final Duration duration = _player.state.duration;
     if (!_resumeApplied && duration.inSeconds > 20) {
       _resumeApplied = true;
@@ -1025,8 +1043,38 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   Widget _buildSubtitleOverlay() {
     return IgnorePointer(
       child: ListenableBuilder(
-        listenable: _store,
+        listenable: Listenable.merge(<Listenable>[_store, _ai]),
         builder: (BuildContext context, Widget? _) {
+          // 2.6.0: AI subtitles replace the track's lines.
+          if (_ai.active) {
+            return StreamBuilder<Duration>(
+              stream: _player.stream.position,
+              initialData: _player.state.position,
+              builder: (BuildContext context, AsyncSnapshot<Duration> snap) {
+                final Duration at =
+                    (snap.data ?? Duration.zero) -
+                    Duration(milliseconds: _store.subDelayMs);
+                final List<String> lines = _ai.linesAt(at);
+                if (lines.isEmpty && _ai.waitingAt(at)) {
+                  return Align(
+                    alignment: _subtitleOverlayAlignment(),
+                    child: const Padding(
+                      padding: EdgeInsets.only(bottom: 28),
+                      child: Text(
+                        'AI subtitles: listening…',
+                        style: TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                    ),
+                  );
+                }
+                return SubtitleOverlay(
+                  lines: lines,
+                  style: _subtitleOverlayStyle(),
+                  alignment: _subtitleOverlayAlignment(),
+                );
+              },
+            );
+          }
           return StreamBuilder<List<String>>(
             stream: _player.stream.subtitle,
             initialData: _player.state.subtitle,
@@ -1386,6 +1434,260 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     );
     _subtitleFetchTried = false;
     unawaited(_maybeFetchPreferredSubtitles(stream));
+    unawaited(_startAi(stream));
+  }
+
+  // ------------------------------------------------ AI subtitles (2.6.0)
+
+  String _aiConfigKey() =>
+      '${_store.aiSubSource}|${_store.aiSubTargetOr}|${_store.aiSubEngine}';
+
+  void _onAiSettingsChanged() {
+    _ai.bilingual = _store.aiSubBilingual;
+    if (_aiConfigKey() == _aiConfig) return;
+    final ResolvedStream? stream = _currentStream;
+    if (stream != null) {
+      unawaited(_startAi(stream));
+    } else {
+      _aiConfig = _aiConfigKey();
+    }
+  }
+
+  Future<int?> _aiAnilistId() async {
+    return widget.anime.anilistId ??
+        await widget.anilist?.resolveId(widget.anime.title);
+  }
+
+  /// Load the show's saved glossary; build one in the background the
+  /// first time AI subtitles run for a show.
+  Future<void> _ensureGlossary() async {
+    if (_glossaryLoaded) return;
+    _glossaryLoaded = true;
+    final int? id = await _aiAnilistId();
+    if (id == null) return;
+    final AnimeGlossary? saved = await _glossaryStore.load(id);
+    if (saved != null) {
+      _ai.glossary = saved;
+      return;
+    }
+    unawaited(_getContext(retranslate: false));
+  }
+
+  Future<void> _getContext({bool retranslate = true}) async {
+    if (_glossaryBusy) return;
+    setState(() {
+      _glossaryBusy = true;
+      _glossaryMessage = 'Reading AniList…';
+    });
+    final int? id = await _aiAnilistId();
+    if (!mounted) return;
+    if (id == null) {
+      setState(() {
+        _glossaryBusy = false;
+        _glossaryMessage = 'Couldn\'t find this anime on AniList.';
+      });
+      return;
+    }
+    final GlossaryBuildResult r = await buildGlossaryForAnime(
+      anilistId: id,
+      anilist: widget.anilist ?? AniListService(),
+      ai: _ai.ai,
+      store: _glossaryStore,
+    );
+    if (!mounted) return;
+    setState(() {
+      _glossaryBusy = false;
+      _glossaryMessage = r.message;
+    });
+    if (r.glossary != null) {
+      _ai.glossary = r.glossary;
+      if (retranslate) await _ai.clearTranslations();
+    }
+  }
+
+  Future<void> _openGlossaryEditor() async {
+    final AnimeGlossary? g = _ai.glossary;
+    if (g == null) {
+      await _getContext();
+      if (_ai.glossary == null) return;
+    }
+    if (!mounted) return;
+    final bool? changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (BuildContext context) => GlossaryEditorScreen(
+          glossary: _ai.glossary!,
+          target: _store.aiSubTargetOr,
+          store: _glossaryStore,
+        ),
+      ),
+    );
+    if (changed == true) {
+      await _ai.clearTranslations();
+      if (mounted) setState(() => _glossaryMessage = 'Glossary saved.');
+    }
+  }
+
+  Future<void> _startAi(ResolvedStream stream) async {
+    _aiConfig = _aiConfigKey();
+    _ai.target = _store.aiSubTargetOr;
+    _ai.enginePref = _store.aiSubEngine;
+    _ai.bilingual = _store.aiSubBilingual;
+    _ai.showTitle = widget.anime.title;
+    final AiSubSource src = aiSubSourceFrom(_store.aiSubSource);
+    if (src == AiSubSource.off) {
+      _ai.stop();
+      _ai.source = AiSubSource.off;
+      _ai.error = null;
+      return;
+    }
+    await _ensureGlossary();
+    if (!mounted) return;
+    final String base =
+        '${widget.anime.anilistId ?? widget.anime.id}:${_currentEpisode.number}';
+    final Duration pos = _player.state.position;
+    if (src == AiSubSource.audio) {
+      await _ai.startFromAudio(
+        url: stream.url,
+        headers: stream.headers,
+        key: '$base:${stream.url.split('?').first}',
+        position: pos,
+      );
+      return;
+    }
+    SubtitleInfo? english = stream.subtitles
+        .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
+        .firstOrNull;
+    if (english == null) {
+      final List<SubtitleInfo> fetched = await _resolver.fetchSubtitlesOnly(
+        anime: widget.anime,
+        episodeNumber: _currentEpisode.number,
+      );
+      if (!mounted || _currentStream != stream) return;
+      english = fetched
+          .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
+          .firstOrNull;
+    }
+    if (english == null) {
+      _ai.fail(
+        AiSubSource.subs,
+        'This episode has no English subtitle file to translate. Pick '
+        '"From Japanese audio" instead.',
+      );
+      return;
+    }
+    await _ai.startFromSubtitles(
+      url: english.url,
+      headers: stream.headers,
+      key: '$base:${english.url.split('?').first}',
+      position: pos,
+    );
+  }
+
+  Widget _buildAiPanelSection(Color accent) {
+    final String src = _store.aiSubSource;
+    final AnimeGlossary? g = _ai.glossary;
+    final String target = _store.aiSubTargetOr;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _panelSectionHeader('AI TRANSLATION (ON-DEVICE)'),
+        _panelTrackRow(
+          label: 'Off',
+          selected: src == 'off',
+          accent: accent,
+          onTap: () => unawaited(_store.setAiSubSource('off')),
+        ),
+        _panelTrackRow(
+          label: 'From English subtitles',
+          selected: src == 'subs',
+          accent: accent,
+          onTap: () => unawaited(_store.setAiSubSource('subs')),
+        ),
+        _panelTrackRow(
+          label: 'From Japanese audio',
+          selected: src == 'audio',
+          accent: accent,
+          onTap: () => unawaited(_store.setAiSubSource('audio')),
+        ),
+        _dropdownRow<String>(
+          label: 'Into',
+          value: kAiLanguages.any((AiLanguage l) => l.code == target)
+              ? target
+              : kAiLanguages.first.code,
+          items: <DropdownMenuItem<String>>[
+            for (final AiLanguage l in kAiLanguages)
+              DropdownMenuItem<String>(value: l.code, child: Text(l.name)),
+          ],
+          onChanged: (String? v) {
+            if (v != null) unawaited(_store.setAiSubTarget(v));
+          },
+        ),
+        _toggleRow(
+          label: 'Show original line too',
+          value: _store.aiSubBilingual,
+          accent: accent,
+          onChanged: (bool v) => unawaited(_store.setAiSubBilingual(v)),
+        ),
+        if (src != 'off' && _ai.statusLine.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Text(
+              _ai.statusLine,
+              style: TextStyle(
+                color: _ai.error != null ? Colors.orangeAccent : Colors.white54,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        if (src != 'off' && _ai.engine.isNotEmpty && _ai.engine != 'fm')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Text(
+              'Apple Intelligence: ${_ai.fmNote()}',
+              style: const TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          ),
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          leading: _glossaryBusy
+              ? SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: accent,
+                  ),
+                )
+              : Icon(Icons.auto_awesome_rounded, color: accent),
+          title: const Text(
+            'Get context for this anime',
+            style: TextStyle(color: Colors.white, fontSize: 14),
+          ),
+          subtitle: Text(
+            _glossaryMessage.isNotEmpty
+                ? _glossaryMessage
+                : g == null
+                ? 'Names, terms and premise from AniList'
+                : '${g.entries.length} names and terms saved',
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+          onTap: _glossaryBusy ? null : () => unawaited(_getContext()),
+        ),
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          leading: Icon(Icons.edit_note_rounded, color: accent),
+          title: const Text(
+            'Edit glossary',
+            style: TextStyle(color: Colors.white, fontSize: 14),
+          ),
+          subtitle: const Text(
+            'Choose English or kanji for each name',
+            style: TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+          onTap: _glossaryBusy ? null : () => unawaited(_openGlossaryEditor()),
+        ),
+      ],
+    );
   }
 
   /// 0.2.27 — the pause + background repro (user, 2026-11-25
@@ -1563,7 +1865,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
     }
     // 2.4.13: no account needed — translate the episode's own
     // English track (timed to this exact video) into Chinese.
-    if (pick == null && zh != null) {
+    if (pick == null && zh != null && _store.aiSubSource == 'off') {
       final SubtitleInfo? english =
           stream.subtitles
               .where((SubtitleInfo s) => MiruroResolver.isEnglishLabel(s.label))
@@ -2961,7 +3263,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
   /// and Encoding (sub-codepage) still write to mpv.
   Widget _buildSubtitlesPanelContent(Color accent) {
     return ListenableBuilder(
-      listenable: _store,
+      listenable: Listenable.merge(<Listenable>[_store, _ai]),
       builder: (BuildContext context, Widget? _) {
         final Tracks tracks = _player.state.tracks;
         final String currentId = _player.state.track.subtitle.id;
@@ -3025,6 +3327,8 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                 ),
                 onTap: () => unawaited(_loadSubtitleFile()),
               ),
+              const SettingsDivider(),
+              _buildAiPanelSection(accent),
               // 2.4: Settings divider after the row — the same
               // widget the Settings screen uses (the old full-bleed
               // track-coloured Divider here did not match it).

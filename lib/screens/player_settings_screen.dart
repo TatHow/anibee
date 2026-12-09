@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../settings_store.dart';
 import '../theme.dart';
+import '../widgets/ai_subtitle_settings.dart';
 import '../widgets/motion.dart';
 import '../widgets/premium_picker.dart';
 import '../widgets/settings_row.dart';
@@ -218,6 +219,11 @@ class PlayerSettingsScreen extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+              // 2.6.0: on-device AI subtitle translation.
+              AiSubtitleSettingsSection(
+                store: store,
+                secondaryText: secondaryText,
               ),
               SettingsSection(
                 title: 'PLAYBACK',

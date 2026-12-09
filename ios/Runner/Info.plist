@@ -98,5 +98,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>AniBee listens to the Japanese audio of the episode you are watching, on your iPhone, to make translated subtitles.</string>
 </dict>
 </plist>

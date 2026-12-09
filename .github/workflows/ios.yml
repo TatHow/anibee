@@ -36,6 +36,11 @@ on:
         description: 'Only type-check the native AI subtitle Swift code (fast)'
         type: boolean
         default: false
+      runner:
+        description: 'macOS runner image (Intel and Apple-chip pools fill up at different times)'
+        type: choice
+        options: [macos-15, macos-15-intel, macos-26]
+        default: macos-15
 
 permissions:
   contents: write
@@ -49,7 +54,8 @@ jobs:
   # and alone when swift_check_only is set.
   swift-check:
     name: Type-check AI subtitle Swift
-    runs-on: macos-15-intel
+    if: ${{ inputs.swift_check_only }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -66,11 +72,10 @@ jobs:
 
   ios:
     name: iOS Build (Unsigned)
-    needs: swift-check
     if: ${{ !inputs.swift_check_only }}
     # macos-15-intel: the arm64 (macos-latest) pool kept cancelling
     # jobs for capacity on 2026-12-08. Intel images last until 2027-08.
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -132,6 +137,14 @@ jobs:
 
       - name: Analyze
         run: flutter analyze
+
+      # 2.6.0: native AI subtitle code first — fails in seconds
+      # instead of after the full Xcode build.
+      - name: Type-check AI subtitle Swift
+        run: |
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 \
+            -target arm64-apple-ios15.6 \
+            packages/anibee_ai_subs/ios/Classes/AiSubsCore.swift
 
       - name: Build iOS (No Codesign)
         run: |

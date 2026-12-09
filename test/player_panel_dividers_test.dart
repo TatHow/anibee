@@ -169,9 +169,21 @@ void main() {
     expectDividerAfterRow(tester, 'Off');
     expectDividerAfterOneOffRow(tester, 'Load subtitle file');
 
+    // 2.6.0 AI translation section: 3 source rows + Into + Show
+    // original line too, each with its divider.
+    for (final String label in <String>[
+      'Don\'t translate',
+      'From English subtitles',
+      'From Japanese audio',
+      'Show original line too',
+    ]) {
+      expectDividerAfterRow(tester, label);
+    }
+
     // Full count with no stream loaded: 1 track row (Off) + Load
-    // subtitle file + 10 style rows + Manual position + Delay.
-    expect(find.byType(SettingsDivider), findsNWidgets(14));
+    // subtitle file + 10 style rows + Manual position + Delay (14),
+    // + the AI section's 5 rows and the divider closing it (6).
+    expect(find.byType(SettingsDivider), findsNWidgets(20));
   });
 
   testWidgets('Audio panel: a divider follows every track row', (

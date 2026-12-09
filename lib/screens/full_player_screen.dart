@@ -26,6 +26,7 @@ import '../services/ai_subs/ai_subtitle_controller.dart';
 import '../services/ai_subs/glossary.dart';
 import '../services/ai_subs/glossary_builder.dart';
 import '../services/subtitle_translator.dart';
+import '../widgets/ai_subtitle_settings.dart' show pickAiTarget;
 import 'glossary_editor_screen.dart';
 import '../services/miruro_resolver.dart';
 import '../services/torrent_service.dart';
@@ -1592,7 +1593,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
       children: <Widget>[
         _panelSectionHeader('AI TRANSLATION (ON-DEVICE)'),
         _panelTrackRow(
-          label: 'Off',
+          label: 'Don\'t translate',
           selected: src == 'off',
           accent: accent,
           onTap: () => unawaited(_store.setAiSubSource('off')),
@@ -1609,19 +1610,19 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
           accent: accent,
           onTap: () => unawaited(_store.setAiSubSource('audio')),
         ),
-        _dropdownRow<String>(
-          label: 'Into',
-          value: kAiLanguages.any((AiLanguage l) => l.code == target)
-              ? target
-              : kAiLanguages.first.code,
-          items: <DropdownMenuItem<String>>[
-            for (final AiLanguage l in kAiLanguages)
-              DropdownMenuItem<String>(value: l.code, child: Text(l.name)),
-          ],
-          onChanged: (String? v) {
-            if (v != null) unawaited(_store.setAiSubTarget(v));
-          },
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          title: const Text(
+            'Into',
+            style: TextStyle(color: Colors.white, fontSize: 14),
+          ),
+          trailing: Text(
+            aiLanguage(target).nativeName,
+            style: const TextStyle(color: Colors.white70, fontSize: 14),
+          ),
+          onTap: () => unawaited(pickAiTarget(context, _store)),
         ),
+        const SettingsDivider(),
         _toggleRow(
           label: 'Show original line too',
           value: _store.aiSubBilingual,
@@ -3327,8 +3328,6 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
                 ),
                 onTap: () => unawaited(_loadSubtitleFile()),
               ),
-              const SettingsDivider(),
-              _buildAiPanelSection(accent),
               // 2.4: Settings divider after the row — the same
               // widget the Settings screen uses (the old full-bleed
               // track-coloured Divider here did not match it).
@@ -3598,6 +3597,9 @@ class _FullPlayerScreenState extends State<FullPlayerScreen>
               // 2.4: Settings divider after the Delay control — the
               // old full-bleed track-coloured Divider here did not
               // match the Settings rows.
+              const SettingsDivider(),
+              // 2.6.0: on-device AI translation.
+              _buildAiPanelSection(accent),
               const SettingsDivider(),
               _panelSectionHeader('DIAGNOSTICS'),
               Padding(

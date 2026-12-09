@@ -31,6 +31,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      swift_check_only:
+        description: 'Only type-check the native AI subtitle Swift code (fast)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -39,8 +44,30 @@ env:
   FLUTTER_VERSION: 3.47.7
 
 jobs:
+  # 2.6.0: fast native check for packages/anibee_ai_subs (the Apple
+  # framework code that Dart analysis cannot see). Runs on every build
+  # and alone when swift_check_only is set.
+  swift-check:
+    name: Type-check AI subtitle Swift
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select Latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: swiftc -typecheck (iOS 15.6 deployment target)
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 \
+            -target arm64-apple-ios15.6 \
+            packages/anibee_ai_subs/ios/Classes/AiSubsCore.swift
+
   ios:
     name: iOS Build (Unsigned)
+    needs: swift-check
+    if: ${{ !inputs.swift_check_only }}
     # macos-15-intel: the arm64 (macos-latest) pool kept cancelling
     # jobs for capacity on 2026-12-08. Intel images last until 2027-08.
     runs-on: macos-15-intel

@@ -1,0 +1,11 @@
+---
+description: AniBee agent guide (points to AGENTS.md)
+alwaysApply: true
+---
+
+This repo's canonical agent guide is `AGENTS.md` at the repo root. Read it
+first and follow it; it overrides anything generic.
+
+Before starting, read the latest entry in `HANDOFF.md` and skim
+`docs/ARCHITECTURE.md`. After every change, add a `HANDOFF.md` entry using
+the template in that file.
